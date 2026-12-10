@@ -30,7 +30,7 @@ const SECTIONS = [
   {
     heading: 'Sharing',
     paragraphs: [
-      '[DRAFT — Fahad final legal OK required] Data may be processed by infrastructure providers named above solely to run Shonchoy. Optional Google Workspace features are hidden at launch and are not offered as a launch feature; if enabled later, content an owner chooses may sync into that owner’s Google account under Google’s terms.',
+      '[DRAFT — Fahad final legal OK required] Data may be processed by infrastructure providers named above solely to run Shonchoy. Shonchoy uses Google only for sign-in and does not read or write an owner’s Google Drive, Sheets, Docs or Gmail.',
       '[DRAFT — Fahad final legal OK required] We do not sell personal data. Legal disclosure may occur only if required by applicable law and after the process Fahad adopts in the approved policy.',
     ],
   },

@@ -5,7 +5,6 @@ import {
   Building2,
   CreditCard,
   FileText,
-  Layers,
   LayoutDashboard,
   Menu,
   Package,
@@ -26,12 +25,8 @@ import type {
   ShonchoySummary,
   UserBusinessProfile,
 } from './types';
-import { formatMsg, TRANSLATIONS } from './i18n';
-import {
-  ensureWorkspaceSessionToken,
-  initAuth,
-  signOutWorkspace,
-} from './services/firebase';
+import { TRANSLATIONS } from './i18n';
+import { initAuth, signOutOwner } from './services/firebase';
 import { buildForecast } from './services/forecast';
 import { getAccentTheme } from './services/theme';
 import {
@@ -52,16 +47,7 @@ import {
   updateCustomerRecord,
   updateInventoryItem,
 } from './services/entityWrites';
-import {
-  importCustomersBatch,
-  importInventoryItemsBatch,
-} from './services/importBatches';
 import { errorCode, errorMessage, isCancelEndState } from './services/ledgerErrors';
-import { createTask, WorkspaceApiError } from './services/workspaceApi';
-import {
-  filterNavViewsForLaunch,
-  isWorkspaceScreensEnabled,
-} from './services/workspaceLaunch';
 import { AuthGate } from './components/AuthGate';
 import { PrivacyPolicyPage } from './components/legal/PrivacyPolicyPage';
 import { TermsOfServicePage } from './components/legal/TermsOfServicePage';
@@ -74,10 +60,6 @@ import { PaymentsView } from './components/PaymentsView';
 import { BusinessOnboardingModal } from './components/BusinessOnboardingModal';
 import { OwnerSidebar } from './components/OwnerSidebar';
 import {
-  WorkspaceConfirmModal,
-  type WorkspaceConfirmRequest,
-} from './components/WorkspaceConfirmModal';
-import {
   CreateInvoiceModal,
   CustomerFormModal,
   InvoiceDetailModal,
@@ -88,9 +70,6 @@ import { resolvePublicPath, type PublicPath } from './services/publicPath';
 
 const AnalyticsView = lazy(() =>
   import('./components/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
-);
-const WorkspaceView = lazy(() =>
-  import('./components/WorkspaceView').then((m) => ({ default: m.WorkspaceView }))
 );
 const AccountView = lazy(() =>
   import('./components/AccountView').then((m) => ({ default: m.AccountView }))
@@ -201,9 +180,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentInvoiceId, setPaymentInvoiceId] = useState<string | undefined>(undefined);
-  const [appConfirmRequest, setAppConfirmRequest] =
-    useState<WorkspaceConfirmRequest | null>(null);
-  const [appConfirmBusy, setAppConfirmBusy] = useState(false);
 
   const t = TRANSLATIONS[locale];
 
@@ -272,17 +248,9 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     });
   }, [invoices]);
 
-  useEffect(() => {
-    if (activeView === 'workspace' && !isWorkspaceScreensEnabled(profile)) {
-      setActiveView('overview');
-    }
-  }, [activeView, profile]);
-
-  const workspaceEnabled = isWorkspaceScreensEnabled(profile);
-
   const handleSignOut = async () => {
     try {
-      await signOutWorkspace();
+      await signOutOwner();
     } catch (err) {
       setBannerError(formatReadableError(err, t.failedSignOut, locale));
     }
@@ -438,57 +406,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     setSelectedInvoice(null);
   };
 
-  const handleCreateRestockTask = async (item: InventoryItem) => {
-    setBannerError('');
-    setBannerNotice('');
-    try {
-      const token = await ensureWorkspaceSessionToken();
-      const title = formatMsg(t.wsRestockTaskTitle, {
-        name: item.name,
-        sku: item.sku,
-      });
-      const notes = formatMsg(t.wsRestockTaskNotes, {
-        qty: item.quantity,
-        min: item.lowStockThreshold,
-      });
-      setAppConfirmRequest({
-        title: t.wsConfirmCreateTaskTitle,
-        description: t.wsConfirmCreateTaskDesc,
-        items: [title, notes],
-        confirmLabel: t.wsAddTask,
-        cancelLabel: t.cancel,
-        onConfirm: async () => {
-          await createTask(token, { title, notes }, '@default');
-          setBannerNotice(formatMsg(t.wsAddedGoogleTaskMsg, { title }));
-        },
-      });
-    } catch (err) {
-      setBannerError(
-        formatReadableError(err, t.wsConnectFailed, locale)
-      );
-    }
-  };
-
-  const executeAppConfirm = async () => {
-    if (!appConfirmRequest) return;
-    setAppConfirmBusy(true);
-    try {
-      await appConfirmRequest.onConfirm();
-      setAppConfirmRequest(null);
-    } catch (err) {
-      setAppConfirmRequest(null);
-      if (err instanceof WorkspaceApiError) {
-        setBannerError(err.message);
-      } else {
-        setBannerError(
-          formatReadableError(err, 'Google Workspace request failed.', locale)
-        );
-      }
-    } finally {
-      setAppConfirmBusy(false);
-    }
-  };
-
   const resolvedSelectedCustomerEmail = selectedInvoice
     ? selectedInvoice.customerEmail ||
       customers.find(
@@ -503,7 +420,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
   const theme = getAccentTheme(profile?.brandAccent);
 
   const navItems: { id: ActiveView; label: string; icon: React.ReactNode }[] =
-    filterNavViewsForLaunch(
       [
         { id: 'overview', label: t.overview, icon: <LayoutDashboard size={16} /> },
         { id: 'invoices', label: t.invoices, icon: <FileText size={16} /> },
@@ -511,15 +427,12 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
         { id: 'inventory', label: t.inventory, icon: <Package size={16} /> },
         { id: 'payments', label: t.payments, icon: <CreditCard size={16} /> },
         { id: 'analytics', label: t.analytics, icon: <BarChart3 size={16} /> },
-        { id: 'workspace', label: t.workspace, icon: <Layers size={16} /> },
         {
           id: 'account',
           label: t.accountAndBusiness,
           icon: <Building2 size={16} />,
         },
-      ],
-      profile
-    );
+      ];
 
   const menuLabel = locale === 'bn' ? 'মেনু খুলুন' : 'Open menu';
   const navLabel = locale === 'bn' ? 'প্রধান নেভিগেশন' : 'Main navigation';
@@ -686,11 +599,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                   onNavigate={setActiveView}
                   onSelectInvoice={setSelectedInvoice}
                   onQuickRestock={(it) => handleAdjustQuantity(it, 10)}
-                  onCreateRestockTask={
-                    workspaceEnabled
-                      ? (it) => void handleCreateRestockTask(it)
-                      : undefined
-                  }
                 />
               )}
 
@@ -737,11 +645,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                   }}
                   onAdjustQuantity={handleAdjustQuantity}
                   onDeleteItem={handleDeleteItem}
-                  onCreateRestockTask={
-                    workspaceEnabled
-                      ? (it) => void handleCreateRestockTask(it)
-                      : undefined
-                  }
                 />
               )}
 
@@ -755,31 +658,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                     locale={locale}
                     forecast={forecast}
                     items={items}
-                    invoices={invoices}
-                    payments={payments}
-                  />
-                </Suspense>
-              )}
-
-              {activeView === 'workspace' && workspaceEnabled && (
-                <Suspense fallback={<p className="p-4 text-sm text-slate-600">Loading…</p>}>
-                  <WorkspaceView
-                    locale={locale}
-                    userEmail={user.email || ''}
-                    profile={profile}
-                    summary={summary}
-                    items={items}
-                    customers={customers}
-                    invoices={invoices}
-                    payments={payments}
-                    creditNotes={creditNotes}
-                    onUpdateProfile={handleUpdateProfile}
-                    onImportInventoryRows={(rows) =>
-                      importInventoryItemsBatch(user.uid, items, rows)
-                    }
-                    onImportCustomerRows={(rows) =>
-                      importCustomersBatch(user.uid, customers, rows)
-                    }
                   />
                 </Suspense>
               )}
@@ -795,7 +673,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                     payments={payments}
                     creditNotes={creditNotes}
                     onUpdateProfile={handleUpdateProfile}
-                    onOpenWorkspace={() => setActiveView('workspace')}
                     onSignOut={handleSignOut}
                   />
                 </Suspense>
@@ -862,7 +739,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
           invoice={invoices.find((inv) => inv.id === selectedInvoice.id) ?? selectedInvoice}
           customerEmail={resolvedSelectedCustomerEmail}
           businessProfile={profile}
-          onUpdateProfile={handleUpdateProfile}
           onClose={() => setSelectedInvoice(null)}
           onRecordPayment={(inv) => {
             setSelectedInvoice(null);
@@ -903,17 +779,6 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
         />
       )}
 
-      {appConfirmRequest && (
-        <WorkspaceConfirmModal
-          locale={locale}
-          request={appConfirmRequest}
-          busy={appConfirmBusy}
-          onCancel={() => {
-            if (!appConfirmBusy) setAppConfirmRequest(null);
-          }}
-          onConfirm={() => void executeAppConfirm()}
-        />
-      )}
     </div>
   );
 };

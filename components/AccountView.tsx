@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
-  Layers,
   LogOut,
   Palette,
   Smartphone,
@@ -29,7 +28,6 @@ import {
   SHONCHOY_SUBSCRIPTION_RECEIVE_NUMBER,
   subscriptionPayInstructions,
 } from '../services/subscriptionBilling';
-import { isWorkspaceScreensEnabled } from '../services/workspaceLaunch';
 
 const BUSINESS_TYPES: BusinessType[] = [
   'Retail',
@@ -78,7 +76,6 @@ interface AccountViewProps {
       Omit<UserBusinessProfile, 'uid' | 'email' | 'role' | 'createdAt' | 'updatedAt'>
     >
   ) => Promise<void>;
-  onOpenWorkspace: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -91,7 +88,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
   payments,
   creditNotes = [],
   onUpdateProfile,
-  onOpenWorkspace,
   onSignOut,
 }) => {
   const t = TRANSLATIONS[locale];
@@ -126,7 +122,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
     profile?.invoiceFooterNote || t.defaultInvoiceFooterNote
   );
 
-  // Brand & Layout Customization + Workspace links
+  // Brand & Layout Customization
   const [brandAccent, setBrandAccent] = useState<BrandAccent>(
     profile?.brandAccent || 'emerald'
   );
@@ -134,21 +130,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
     useState<InvoiceTemplateStyle>(profile?.invoiceTemplateStyle || 'classic');
   const [showCustomerAddressOnInvoice, setShowCustomerAddressOnInvoice] =
     useState<boolean>(profile?.showCustomerAddressOnInvoice ?? true);
-  const [linkedSpreadsheetId, setLinkedSpreadsheetId] = useState(
-    profile?.linkedSpreadsheetId || ''
-  );
-  const [driveFolderId, setDriveFolderId] = useState(
-    profile?.driveFolderId || ''
-  );
-  const [workspaceScreensEnabled, setWorkspaceScreensEnabled] = useState(
-    isWorkspaceScreensEnabled(profile)
-  );
 
   // Account settings state
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
 
   const [savingSection, setSavingSection] = useState<
-    'business' | 'invoicing' | 'customization' | 'account' | 'workspace' | null
+    'business' | 'invoicing' | 'customization' | 'account' | null
   >(null);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
@@ -171,9 +158,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
     setBrandAccent(profile.brandAccent);
     setInvoiceTemplateStyle(profile.invoiceTemplateStyle);
     setShowCustomerAddressOnInvoice(profile.showCustomerAddressOnInvoice);
-    setLinkedSpreadsheetId(profile.linkedSpreadsheetId);
-    setDriveFolderId(profile.driveFolderId);
-    setWorkspaceScreensEnabled(isWorkspaceScreensEnabled(profile));
     setDisplayName(profile.displayName);
   }, [profile]);
 
@@ -247,24 +231,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
     e.preventDefault();
     setError('');
     setFeedback('');
-    const cleanSheet = linkedSpreadsheetId.trim();
-    const cleanFolder = driveFolderId.trim();
-    if (cleanSheet && !/^[a-zA-Z0-9_-]+$/.test(cleanSheet)) {
-      setError(t.invalidSheetId);
-      return;
-    }
-    if (cleanFolder && !/^[a-zA-Z0-9_-]+$/.test(cleanFolder)) {
-      setError(t.invalidFolderId);
-      return;
-    }
     setSavingSection('customization');
     try {
       await onUpdateProfile({
         brandAccent,
         invoiceTemplateStyle,
         showCustomerAddressOnInvoice,
-        linkedSpreadsheetId: cleanSheet,
-        driveFolderId: cleanFolder,
       });
       showSaved();
     } catch (err) {
@@ -272,27 +244,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
         err instanceof Error
           ? err.message
           : t.failedSaveCustomization
-      );
-    } finally {
-      setSavingSection(null);
-    }
-  };
-
-  const handleSaveWorkspaceLaunch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setFeedback('');
-    setSavingSection('workspace');
-    try {
-      await onUpdateProfile({
-        workspaceScreensEnabled,
-      });
-      showSaved();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to save Workspace launch setting.'
       );
     } finally {
       setSavingSection(null);
@@ -490,58 +441,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
         </form>
       </section>
 
-      {/* Workspace launch gate (E3): off by default; keep code, opt in here */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
-          <div className="p-2 bg-slate-100 text-slate-700 rounded-lg shrink-0">
-            <Layers size={18} />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              {t.workspace}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Off for launch. Enable only when this shop needs Docs, Drive,
-              Gmail, Calendar, or Tasks.
-            </p>
-          </div>
-        </div>
-        <form onSubmit={handleSaveWorkspaceLaunch} className="mt-5 space-y-4">
-          <label className="flex items-start gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={workspaceScreensEnabled}
-              onChange={(e) => setWorkspaceScreensEnabled(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-slate-900"
-            />
-            <span>
-              Enable {t.workspace} screens for this shop
-              <span className="block font-normal text-slate-500 mt-0.5">
-                When off, the nav hub and Workspace consent actions stay hidden.
-              </span>
-            </span>
-          </label>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onOpenWorkspace}
-              disabled={!workspaceScreensEnabled}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
-            >
-              <Layers size={13} /> {t.openWorkspaceHub}
-            </button>
-            <button
-              type="submit"
-              disabled={savingSection === 'workspace'}
-              className={`px-4 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-50 ${theme.primaryBg} ${theme.primaryHover}`}
-            >
-              {savingSection === 'workspace' ? t.saving : t.saveChanges}
-            </button>
-          </div>
-        </form>
-      </section>
-
-      {/* Brand & Invoice Customization + Workspace Links */}
+      {/* Brand & Invoice Customization */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
           <div className="flex items-start gap-3">
@@ -633,47 +533,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
               <span>{t.showCustomerAddress}</span>
             </label>
           </div>
-
-          {workspaceScreensEnabled && (
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div>
-              <h3 className="text-xs font-semibold text-slate-800">
-                {t.workspaceLinksTitle}
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                {t.workspaceLinksDesc}
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  {t.linkedSheetIdLabel}
-                </label>
-                <input
-                  type="text"
-                  maxLength={128}
-                  value={linkedSpreadsheetId}
-                  onChange={(e) => setLinkedSpreadsheetId(e.target.value)}
-                  placeholder={t.optionalSheetIdPlaceholder}
-                  className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-mono focus:outline-none ${theme.ringFocus}`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  {t.driveFolderIdLabel}
-                </label>
-                <input
-                  type="text"
-                  maxLength={128}
-                  value={driveFolderId}
-                  onChange={(e) => setDriveFolderId(e.target.value)}
-                  placeholder={t.optionalDriveFolderIdPlaceholder}
-                  className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-mono focus:outline-none ${theme.ringFocus}`}
-                />
-              </div>
-            </div>
-          </div>
-          )}
 
           <div className="flex justify-end pt-2">
             <button

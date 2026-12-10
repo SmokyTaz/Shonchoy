@@ -7,7 +7,6 @@ export type ActiveView =
   | 'inventory'
   | 'payments'
   | 'analytics'
-  | 'workspace'
   | 'account';
 
 export type PaymentMethod = 'bkash' | 'nagad' | 'cash';

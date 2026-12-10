@@ -84,7 +84,7 @@ function sendError(res: Response, error: unknown): Response {
 
 /**
  * Mount additive B-1 ledger routes on an Express app.
- * Does not replace restore/advisor wiring in server.ts.
+ * Does not replace restore wiring in server.ts.
  */
 export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
   const { app, requireAuth, store, limiters } = deps;

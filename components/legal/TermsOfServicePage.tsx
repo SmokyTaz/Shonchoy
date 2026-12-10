@@ -12,7 +12,7 @@ const SECTIONS = [
   {
     heading: 'The service',
     paragraphs: [
-      '[DRAFT — Fahad final legal OK required] Shonchoy provides shop owners with tools to record sales, payments, stock, and related ledger activity. Features may change during pilot and launch. Google Workspace screens are hidden at launch and are not part of the launch offer.',
+      '[DRAFT — Fahad final legal OK required] Shonchoy provides shop owners with tools to record sales, payments, stock, and related ledger activity. Features may change during pilot and launch.',
     ],
   },
   {

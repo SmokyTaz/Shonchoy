@@ -20,7 +20,7 @@ npm run dev
 
 Open `http://127.0.0.1:3000`; emulator UI is `http://127.0.0.1:4000`. Check the startup message says **emulator project `demo-shonchoy`**. Auth defaults to `127.0.0.1:9099` and Firestore to `127.0.0.1:8080`. If you intentionally change ports, set `FIREBASE_AUTH_EMULATOR_HOST` and `FIRESTORE_EMULATOR_HOST` as `host:port` before starting the dev server. Use only loopback for tests.
 
-Use the Auth emulator's synthetic sign-in, not a real Google account. Real Workspace consent is not part of this setup. Do not set `SHONCHOY_ALLOW_HOSTED_FIREBASE` for verification. `NODE_ENV=production` uses the configuration checked into `firebase-applet-config.json`, including its named hosted database; never mistake a production build for an isolated staging build. Keep `GEMINI_API_KEY` unset for core tests.
+Use the Auth emulator's synthetic sign-in, not a real Google account. Do not set `SHONCHOY_ALLOW_HOSTED_FIREBASE` for verification. `NODE_ENV=production` uses the configuration checked into `firebase-applet-config.json`, including its named hosted database; never mistake a production build for an isolated staging build.
 
 ## Reproduce engineering checks
 
