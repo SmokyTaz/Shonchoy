@@ -127,12 +127,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Lookup keys (domain/customerKeys.ts) let the server find a customer by
+    // phone, email or name without reading every customer. Rules recompute
+    // each key from its field so a client write can never leave one stale.
+    function isPhoneKey(key, phone) {
+      let digits = phone.replace('[^0-9]', '');
+      return (digits.matches('880[0-9]{10}') && key == '0' + digits[3:13])
+        || (!digits.matches('880[0-9]{10}') && key == digits);
+    }
+
+    function hasCustomerKeys(data) {
+      return data.nameKey is string
+        && data.nameKey == data.name.trim().lower()
+        && data.phoneKey is string
+        && isPhoneKey(data.phoneKey, data.phone)
+        && data.emailKey is string
+        && (
+          ('email' in data && data.emailKey == data.email.trim().lower())
+          || (!('email' in data) && data.emailKey == '')
+        );
+    }
+
+    // Legacy rows written before the keys existed may lack all three; the
+    // server backfills them. Any row that has a key must have all of them.
+    function customerKeysOk(data) {
+      return !('nameKey' in data || 'phoneKey' in data || 'emailKey' in data)
+        || hasCustomerKeys(data);
+    }
+
     function isValidCustomer(data) {
       return data.keys().hasAll([
           'ownerId', 'name', 'phone', 'currentAddress', 'addressHistory', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'phone', 'email', 'currentAddress', 'addressHistory',
+          'nameKey', 'phoneKey', 'emailKey',
           'archived', 'archivedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -284,19 +313,22 @@ service cloud.firestore {
       allow create: if isEmailVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
+        && hasCustomerKeys(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isEmailVerified()
         && isValidId(customerId)
         && isOwner(existing().ownerId)
         && isValidCustomer(incoming())
+        && customerKeysOk(incoming())
+        && (!('nameKey' in existing()) || hasCustomerKeys(incoming()))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'currentAddress', 'addressHistory', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'currentAddress', 'addressHistory', 'updatedAt'])
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'email', 'currentAddress', 'addressHistory',
+          'nameKey', 'phoneKey', 'emailKey', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 

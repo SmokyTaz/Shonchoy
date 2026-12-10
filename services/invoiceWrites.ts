@@ -19,6 +19,7 @@ import type {
   PaymentMethod,
 } from '../types';
 import { resolveInvoiceCustomer } from './customerMatch.ts';
+import { customerKeys } from '../domain/customerKeys.ts';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { ledgerApi } from './ledgerApi.ts';
 import { invoiceFromRecord } from './ledgerRecords.ts';
@@ -267,6 +268,11 @@ export async function createInvoiceAtomic(
         tx.update(doc(db, 'customers', matchedCustomer.id), {
           phone: resolvedPhone,
           email: resolvedEmail,
+          ...customerKeys({
+            name: matchedCustomer.name,
+            phone: resolvedPhone,
+            email: resolvedEmail,
+          }),
           currentAddress: resolvedAddress,
           addressHistory: nextHistory.slice(-50),
           updatedAt: serverTimestamp(),
@@ -288,6 +294,7 @@ export async function createInvoiceAtomic(
         name: cleanName,
         phone: cleanPhone,
         email: cleanEmail,
+        ...customerKeys({ name: cleanName, phone: cleanPhone, email: cleanEmail }),
         currentAddress: cleanAddress,
         addressHistory: history,
         createdAt: serverTimestamp(),
