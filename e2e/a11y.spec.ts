@@ -33,7 +33,7 @@ test('the remaining views have no WCAG A/AA violations', async ({ page }) => {
   await signIn(page);
   await skipOnboarding(page);
 
-  for (const view of ['Invoices', 'Customers', 'Inventory', 'Analytics & AI']) {
+  for (const view of ['Invoices', 'Customers', 'Inventory', 'Analytics']) {
     await page.getByRole('button', { name: view, exact: true }).click();
     expect(await scan(page), view).toEqual([]);
   }

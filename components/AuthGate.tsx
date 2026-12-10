@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Globe } from 'lucide-react';
 import type { Locale } from '../types';
 import { TRANSLATIONS } from '../i18n';
-import { signInWithGoogleWorkspace } from '../services/firebase';
+import { signInWithGoogle } from '../services/firebase';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AuthGateProps {
@@ -22,7 +22,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      await signInWithGoogleWorkspace();
+      await signInWithGoogle();
     } catch (err) {
       setError(err instanceof Error ? err.message : t.authErrorDefault);
     } finally {

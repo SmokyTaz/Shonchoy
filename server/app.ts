@@ -6,9 +6,7 @@ import express, {
   type Express,
   type Request,
   type RequestHandler,
-  type Response,
 } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth, type Auth, type DecodedIdToken } from 'firebase-admin/auth';
 import {
@@ -43,65 +41,6 @@ export type CreateAppOptions = {
   rateLimitStore?: RateLimitStore;
   serveSpa?: boolean;
 };
-
-function sanitizeText(value: unknown, maxLen = 200): string {
-  return String(value ?? '')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function safeFinite(value: unknown, fallback = 0): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function sanitizeSnapshot(raw: unknown) {
-  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const unpaidCustomers = Array.isArray(s.unpaidCustomers)
-    ? s.unpaidCustomers.slice(0, 20).map((c) => {
-        const row = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
-        return {
-          invoiceNumber: sanitizeText(row.invoiceNumber, 64),
-          customerName: sanitizeText(row.customerName, 160),
-          total: safeFinite(row.total),
-        };
-      })
-    : [];
-
-  const lowStockItems = Array.isArray(s.lowStockItems)
-    ? s.lowStockItems.slice(0, 25).map((it) => {
-        const row = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
-        return {
-          name: sanitizeText(row.name, 160),
-          sku: sanitizeText(row.sku, 64),
-          quantity: safeFinite(row.quantity),
-          threshold: safeFinite(row.threshold),
-          price: safeFinite(row.price),
-        };
-      })
-    : [];
-
-  const recentPaymentMethods = Array.isArray(s.recentPaymentMethods)
-    ? s.recentPaymentMethods.slice(0, 10).map((p) => {
-        const row = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
-        return {
-          method: sanitizeText(row.method, 32),
-          amount: safeFinite(row.amount),
-        };
-      })
-    : [];
-
-  return {
-    currency: 'BDT (৳)',
-    totalRevenue: safeFinite(s.totalRevenue),
-    unpaidCount: safeFinite(s.unpaidCount),
-    unpaidTotal: safeFinite(s.unpaidTotal),
-    unpaidCustomers,
-    lowStockItems,
-    inventoryCount: safeFinite(s.inventoryCount),
-    recentPaymentMethods,
-  };
-}
 
 function initFirebase(env: NodeJS.ProcessEnv): {
   target: FirebaseTarget;
@@ -270,57 +209,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       report: perOwner(60_000, 60, 'report', 'fail-open'),
     },
   });
-
-  const advisorEnabled = env.SHONCHOY_ENABLE_ADVISOR === '1';
-  app.post(
-    '/api/v1/assistant',
-    requireAuth,
-    perOwner(60 * 60_000, 20, 'advisor', 'fail-closed'),
-    async (req: AuthRequest, res: Response) => {
-      if (!advisorEnabled) {
-        return res.status(503).json({ error: 'The business advisor is turned off for this shop.' });
-      }
-      if (!req.user?.email_verified) {
-        return res.status(403).json({ error: 'A verified owner account is required.' });
-      }
-      const { question, locale = 'en', snapshot: rawSnapshot } = req.body ?? {};
-      const cleanQuestion = sanitizeText(question, 1000);
-      if (!cleanQuestion) {
-        return res.status(400).json({ error: 'Please enter a question for the business advisor.' });
-      }
-      const safeLocale = locale === 'bn' ? 'bn' : 'en';
-      const apiKey = env.GEMINI_API_KEY;
-      if (!apiKey || apiKey === 'PLACEHOLDER_API_KEY') {
-        return res.status(503).json({
-          error: 'Gemini API key is not configured. Please set GEMINI_API_KEY in Settings > Secrets.',
-        });
-      }
-      try {
-        const snapshot = sanitizeSnapshot(rawSnapshot);
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-        });
-        const languageRule =
-          safeLocale === 'bn'
-            ? 'Respond in clear, natural Bengali (বাংলা) using ৳ for Taka amounts.'
-            : 'Respond in clear, concise English using ৳ for Taka amounts.';
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.0-flash',
-          contents: `STORE DATA SNAPSHOT:\n${JSON.stringify(snapshot, null, 2)}\n\nSHOP OWNER QUESTION:\n${cleanQuestion}`,
-          config: {
-            systemInstruction: `You are Shonchoy AI Business Advisor for a retail/wholesale business in Bangladesh. ${languageRule} Give direct, actionable recommendations grounded strictly in the store snapshot numbers (inventory levels, unpaid invoices, bKash/Nagad/Cash payments, and sales figures). Keep responses concise and practical.`,
-          },
-        });
-        return res.json({ answer: response.text ?? '' });
-      } catch (err) {
-        console.error('Gemini assistant error:', err);
-        return res.status(502).json({
-          error: 'Unable to generate AI insights right now. Please try again shortly.',
-        });
-      }
-    }
-  );
 
   const serveSpa = options.serveSpa !== false;
   if (serveSpa) {

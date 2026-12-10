@@ -24,6 +24,10 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 - Payment reports and day-end totals count only verified completed receipts; pending, failed and unclassified receipts stay visible ([#18](https://github.com/FahadIbrahim93/Shonchoy/pull/18), merged into the #16 branch, landed on `main` with #16).
 - Pilot stock-gate test isolates emulator transport failures ([#19](https://github.com/FahadIbrahim93/Shonchoy/pull/19), merged into the #13 branch, landed on `main` with #13).
 
+### Removed
+- Google Workspace screens (Sheets, Drive, Docs, Gmail, Calendar, Tasks), their confirm dialogs, restock-to-Tasks buttons and Workspace OAuth scopes. Google is now used for sign-in only. The Bangla "Rich PDF" made through Google Docs is replaced by the browser's Print, then Save as PDF.
+- The optional AI business advisor (`/api/v1/assistant`), its screen and the `@google/genai` dependency. No shop data is sent to an outside model.
+
 ### Fixed
 - `smoke:staging` no longer false-fails on SPA security headers: Express owns `/api/*` (`serveSpa:false`); headers asserted on `/api/health`. `vercel.json` also mirrors report-only SPA headers for static HTML.
 - Override `jose@4.15.9` so `jwks-rsa` (via `firebase-admin`) can `require()` it on Vercel Node 24 (`ERR_REQUIRE_ESM` crashed `/api/health` after the API bundle landed).
@@ -33,4 +37,4 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 - Invoices CSV rows and file name use the local day, matching the date filter ([#14](https://github.com/FahadIbrahim93/Shonchoy/pull/14), 2026-12-04).
 
 ### Notes
-- Draft [#15](https://github.com/FahadIbrahim93/Shonchoy/pull/15) (Workspace consent narrowed to Drive and Sheets files) is unmerged and unused; the Docs, Gmail, Calendar and Tasks Workspace screens remain in the app.
+- Draft [#15](https://github.com/FahadIbrahim93/Shonchoy/pull/15) (Workspace consent narrowed to Drive and Sheets files) is superseded: the Workspace screens are removed.

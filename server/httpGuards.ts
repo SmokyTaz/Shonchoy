@@ -141,8 +141,8 @@ function defaultRateLimitFailureLog(
   );
 }
 
-// Origins the app needs: Firebase Auth's Google popup, Firestore and Google
-// APIs for the optional Workspace link, and the Google Fonts stylesheet and
+// Origins the app needs: Firebase Auth's Google popup, Firestore and the
+// Firebase token APIs on googleapis.com, and the Google Fonts stylesheet and
 // font files that index.html loads.
 const contentSecurityPolicy = [
   "default-src 'self'",
@@ -153,7 +153,7 @@ const contentSecurityPolicy = [
   "manifest-src 'self'",
   "img-src 'self' data: blob: https:",
   "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com",
-  "frame-src https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://docs.google.com",
+  "frame-src https://*.firebaseapp.com https://accounts.google.com https://apis.google.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -162,7 +162,7 @@ const contentSecurityPolicy = [
 
 // The policy ships in report-only mode: browsers log violations to the
 // console without blocking anything. Switch SHONCHOY_CSP_ENFORCE=1 on only after
-// Google sign-in and the Workspace link have been checked on staging with it.
+// Google sign-in has been checked on staging with it.
 export function securityHeaders(options: { production: boolean; enforceCsp: boolean }) {
   return (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

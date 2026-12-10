@@ -42,7 +42,7 @@ test('a quick sale created through the UI shows a WCAG-clean invoice sheet', asy
   ).toContainText('৳500', { timeout: 15_000 });
   expect(await scan(page), 'Payments populated').toEqual([]);
 
-  await page.getByRole('button', { name: 'Analytics & AI', exact: true }).click();
+  await page.getByRole('button', { name: 'Analytics', exact: true }).click();
   expect(await scan(page), 'Analytics populated').toEqual([]);
 
   await page.getByRole('button', { name: 'Overview', exact: true }).click();
