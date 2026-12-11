@@ -127,3 +127,68 @@ test('security headers: CSP is report-only unless enforcement is switched on', a
   const enforced = (await run(securityHeaders({ production: true, enforceCsp: true }), {})).res.headers;
   assert.match(enforced['Content-Security-Policy'], /frame-ancestors 'none'/);
 });
+
+test('a local store turns away a flood before the shared store is asked', async () => {
+  let sharedCalls = 0;
+  const shared = createMemoryRateLimitStore();
+  const counted = { consume: (input) => { sharedCalls += 1; return shared.consume(input); } };
+  const limit = createRateLimiter({
+    windowMs: 1000,
+    max: 2,
+    scope: 'sale',
+    now: () => 0,
+    store: counted,
+    localStore: createMemoryRateLimitStore(),
+    key: () => 'owner-1',
+  });
+  assert.equal((await run(limit, {})).passed, true);
+  assert.equal((await run(limit, {})).passed, true);
+  const third = await run(limit, {});
+  assert.equal(third.res.statusCode, 429);
+  assert.equal(third.res.headers['Retry-After'], '1');
+  assert.equal(sharedCalls, 2, 'the third request never reached the shared store');
+});
+
+test('fail-open still enforces the local limit while the shared store is down', async () => {
+  const failures = [];
+  const broken = { consume: async () => { throw new Error('firestore down'); } };
+  const limit = createRateLimiter({
+    windowMs: 1000,
+    max: 3,
+    scope: 'sale',
+    now: () => 0,
+    store: broken,
+    onStoreError: 'fail-open',
+    onStoreFailure: (_error, meta) => failures.push(meta.scope),
+    localStore: createMemoryRateLimitStore(),
+    key: () => 'owner-1',
+  });
+  for (let i = 0; i < 3; i += 1) assert.equal((await run(limit, {})).passed, true);
+  const blocked = await run(limit, {});
+  assert.equal(blocked.res.statusCode, 429);
+  assert.deepEqual(failures, ['sale', 'sale', 'sale']);
+});
+
+test('fail-closed answers 503 when the shared store is down, even under the local limit', async () => {
+  const limit = createRateLimiter({
+    windowMs: 1000,
+    max: 3,
+    scope: 'export',
+    now: () => 0,
+    store: { consume: async () => { throw new Error('down'); } },
+    localStore: createMemoryRateLimitStore(),
+    key: () => 'owner-1',
+  });
+  const { res } = await run(limit, {});
+  assert.equal(res.statusCode, 503);
+});
+
+test('the content policy sends violation reports to the API', () => {
+  const headers = {};
+  securityHeaders({ production: true, enforceCsp: false })(
+    {},
+    { setHeader: (k, v) => { headers[k] = v; } },
+    () => {}
+  );
+  assert.match(headers['Content-Security-Policy-Report-Only'], /report-uri \/api\/v1\/csp-reports/);
+});

@@ -1,3 +1,4 @@
+import { actorFields } from './actor.ts';
 import { randomUUID } from 'node:crypto';
 import {
   FieldValue,
@@ -394,6 +395,7 @@ export async function createSale(
       amountPaid: isPaid ? totals.total : 0,
       paymentMethod,
       cancelled: false,
+      ...actorFields(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
@@ -424,6 +426,7 @@ export async function createSale(
         transactionId: txnId,
         amount: totals.total,
         status: 'completed',
+        ...actorFields(),
         createdAt: FieldValue.serverTimestamp(),
       });
     }

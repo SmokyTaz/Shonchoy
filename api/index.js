@@ -273,6 +273,11 @@ var text = (max) => z.string().min(1).max(max);
 var date = z.iso.datetime({ offset: true }).transform((value) => Timestamp.fromDate(new Date(value)));
 var method = z.enum(["cash", "bkash", "nagad"]);
 var amount = z.number().min(0).max(2e9);
+var actor = {
+  createdBy: id.optional(),
+  createdByRole: z.enum(["owner", "cashier"]).optional(),
+  createdByName: z.string().max(80).optional()
+};
 var item = z.object({
   id,
   name: text(160),
@@ -317,7 +322,8 @@ var invoice = z.object({
   cancelled: z.boolean().optional(),
   cancelledAt: date.optional(),
   creditNoteNumber: z.string().max(64).optional(),
-  createdAt: date
+  createdAt: date,
+  ...actor
 });
 var payment = z.object({
   id,
@@ -331,7 +337,8 @@ var payment = z.object({
   createdAt: date,
   // An export may include the listener's unclassified-row marker. Do not let
   // Zod strip it and silently restore the row using fallback method/status.
-  needsReview: z.literal(false).optional()
+  needsReview: z.literal(false).optional(),
+  ...actor
 });
 var creditNote = z.object({
   id,
@@ -519,25 +526,32 @@ function createFirestoreRateLimitStore(db) {
 }
 function createRateLimiter(options) {
   const store = options.store ?? createMemoryRateLimitStore();
+  const local = options.localStore;
   const now = options.now ?? Date.now;
   const onStoreError = options.onStoreError ?? "fail-closed";
-  return (req, res, next) => {
+  const reject = (res, retryAfterSec) => {
+    res.setHeader("Retry-After", String(retryAfterSec));
+    return res.status(429).json({
+      error: "Too many requests. Please wait and try again.",
+      code: "shonchoy/rate-limited"
+    });
+  };
+  return async (req, res, next) => {
     const uid = options.key(req);
     if (!uid) return next();
-    store.consume({
+    const input = {
       uid,
       scope: options.scope,
       windowMs: options.windowMs,
       max: options.max,
       now: now()
-    }).then((decision) => {
-      if (decision.ok === false) {
-        res.setHeader("Retry-After", String(decision.retryAfterSec));
-        return res.status(429).json({
-          error: "Too many requests. Please wait and try again.",
-          code: "shonchoy/rate-limited"
-        });
-      }
+    };
+    if (local) {
+      const localDecision = await local.consume(input).catch(() => ({ ok: true }));
+      if (localDecision.ok === false) return reject(res, localDecision.retryAfterSec);
+    }
+    store.consume(input).then((decision) => {
+      if (decision.ok === false) return reject(res, decision.retryAfterSec);
       return next();
     }).catch((error) => {
       if (onStoreError === "fail-open") {
@@ -580,7 +594,10 @@ var contentSecurityPolicy = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'none'"
+  "frame-ancestors 'none'",
+  // Violations are posted to the API and logged, so the report-only period
+  // produces evidence before enforcement is switched on.
+  "report-uri /api/v1/csp-reports"
 ].join("; ");
 function securityHeaders(options) {
   return (_req, res, next) => {
@@ -840,7 +857,11 @@ function invoiceFromRecord(id3, data) {
     cancelled: data.cancelled === true,
     cancelledAt: data.cancelledAt ? toIsoString(data.cancelledAt) : void 0,
     creditNoteNumber: data.creditNoteNumber ? String(data.creditNoteNumber) : void 0,
-    createdAt: toIsoString(data.createdAt)
+    createdAt: toIsoString(data.createdAt),
+    ...typeof data.createdByName === "string" && data.createdByName ? {
+      soldByName: data.createdByName.slice(0, 80),
+      soldByRole: data.createdByRole === "cashier" ? "cashier" : "owner"
+    } : {}
   };
 }
 function paymentFromRecord(id3, data) {
@@ -890,6 +911,21 @@ function isLedgerError(error) {
 }
 function assertNever(value, message = "Unhandled union member") {
   throw new Error(`${message}: ${String(value)}`);
+}
+
+// server/ledger/actor.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var storage = new AsyncLocalStorage();
+function withActor(actor2, fn) {
+  return storage.run(actor2, fn);
+}
+function currentActor() {
+  return storage.getStore();
+}
+function actorFields() {
+  const actor2 = currentActor();
+  if (!actor2) return {};
+  return { createdBy: actor2.uid, createdByRole: actor2.role, createdByName: actor2.name };
 }
 
 // server/ledger/txHelpers.ts
@@ -1025,6 +1061,7 @@ function writeAudit(tx, db, input) {
     action: input.action,
     ref: input.ref,
     summary: input.summary,
+    ...actorFields(),
     createdAt: FieldValue.serverTimestamp()
   });
 }
@@ -1543,6 +1580,7 @@ async function createSale(db, uid, input) {
       amountPaid: isPaid ? totals.total : 0,
       paymentMethod: paymentMethod2,
       cancelled: false,
+      ...actorFields(),
       createdAt: FieldValue3.serverTimestamp(),
       updatedAt: FieldValue3.serverTimestamp()
     };
@@ -1572,6 +1610,7 @@ async function createSale(db, uid, input) {
         transactionId: txnId,
         amount: totals.total,
         status: "completed",
+        ...actorFields(),
         createdAt: FieldValue3.serverTimestamp()
       });
     }
@@ -1697,6 +1736,7 @@ async function recordPayment(db, uid, input) {
       transactionId: cleanTxn,
       amount: amount2,
       status: "completed",
+      ...actorFields(),
       createdAt: FieldValue4.serverTimestamp()
     });
     writeAudit(tx, db, {
@@ -2273,85 +2313,1205 @@ function outcomeForStatus(status, replayed = false) {
   return "error";
 }
 
+// domain/legal.ts
+var LEGAL_VERSION = "2026-12-11-draft-2";
+function isLegalLocale(value) {
+  return value === "en" || value === "bn";
+}
+
+// server/observability.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+var MAX_MESSAGE = 500;
+var MAX_STACK = 4e3;
+function parseSentryDsn(dsn) {
+  const raw = (dsn ?? "").trim();
+  if (!raw) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const publicKey = decodeURIComponent(url.username);
+  const segments = url.pathname.split("/").filter(Boolean);
+  const projectId = segments.pop();
+  if (!publicKey || !projectId || !/^\d+$/.test(projectId)) return null;
+  const prefix = segments.length ? `/${segments.join("/")}` : "";
+  return {
+    envelopeUrl: `${url.protocol}//${url.host}${prefix}/api/${projectId}/envelope/`,
+    publicKey,
+    dsn: raw
+  };
+}
+function resolveObservabilityConfig(env) {
+  const rate = Number(env.SHONCHOY_CLIENT_ERROR_SAMPLE_RATE ?? "1");
+  return {
+    release: env.SHONCHOY_RELEASE || env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) || "dev",
+    environment: env.SHONCHOY_ENVIRONMENT || env.VERCEL_ENV || (env.NODE_ENV === "production" ? "production" : "development"),
+    sentry: parseSentryDsn(env.SENTRY_DSN),
+    clientSampleRate: Number.isFinite(rate) ? Math.min(1, Math.max(0, rate)) : 1
+  };
+}
+var SCRUBBERS = [
+  [/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]"],
+  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, "[jwt]"],
+  [/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]"],
+  // Bangladeshi and international phone numbers: 8 or more digits, optional + and separators.
+  [/\+?\d[\d\s-]{7,}\d/g, "[number]"],
+  [/([?&](?:token|key|code|auth|apikey|api_key|access_token|id_token)=)[^&\s]+/gi, "$1[redacted]"]
+];
+function scrubText(value, max) {
+  let text2 = String(value ?? "");
+  for (const [pattern, replacement] of SCRUBBERS) text2 = text2.replace(pattern, replacement);
+  return text2.length > max ? `${text2.slice(0, max)}\u2026` : text2;
+}
+function scrubUrl(value) {
+  const text2 = String(value ?? "").slice(0, 300);
+  return text2.split(/[?#]/)[0];
+}
+function toErrorReport(error, context) {
+  const err = error instanceof Error ? error : new Error(typeof error === "string" ? error : "Non-error value thrown");
+  return {
+    ...context,
+    name: scrubText(context.name ?? err.name ?? "Error", 80),
+    message: scrubText(err.message, MAX_MESSAGE),
+    stack: err.stack ? scrubText(err.stack, MAX_STACK) : void 0,
+    route: context.route ? scrubUrl(context.route) : void 0
+  };
+}
+function parseStack(stack) {
+  if (!stack) return void 0;
+  const frames = stack.split("\n").slice(1, 40).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const match = /^at\s+(?:(.*?)\s+\()?(.*?):(\d+):(\d+)\)?$/.exec(line) || /^(.*?)@(.*?):(\d+):(\d+)$/.exec(line);
+    if (!match) return { function: line.slice(0, 200) };
+    return {
+      function: match[1] || "?",
+      filename: scrubUrl(match[2]),
+      lineno: Number(match[3]),
+      colno: Number(match[4])
+    };
+  }).reverse();
+  return frames.length ? { frames } : void 0;
+}
+function buildSentryEnvelope(report, config, eventId, now) {
+  const sentAt = now.toISOString();
+  const event = {
+    event_id: eventId,
+    timestamp: now.getTime() / 1e3,
+    platform: report.source === "client" ? "javascript" : "node",
+    level: "error",
+    logger: `shonchoy.${report.source}`,
+    release: report.release || config.release,
+    environment: config.environment,
+    transaction: report.route,
+    // Sentry groups by user id; we send only the opaque Firebase uid, never email or name.
+    user: report.uid ? { id: report.uid } : void 0,
+    tags: {
+      source: report.source,
+      ...report.status ? { status: String(report.status) } : {},
+      ...report.requestId ? { request_id: report.requestId } : {},
+      ...report.tags ?? {}
+    },
+    exception: {
+      values: [
+        {
+          type: report.name,
+          value: report.message,
+          stacktrace: parseStack(report.stack)
+        }
+      ]
+    }
+  };
+  const header = { event_id: eventId, sent_at: sentAt, dsn: config.sentry?.dsn };
+  const itemHeader = { type: "event", content_type: "application/json" };
+  return `${JSON.stringify(header)}
+${JSON.stringify(itemHeader)}
+${JSON.stringify(event)}
+`;
+}
+function createErrorReporter(options) {
+  const { config } = options;
+  const write = options.write ?? ((line) => console.error(line));
+  const doFetch = options.fetch ?? (typeof fetch === "function" ? fetch : void 0);
+  const random = options.random ?? Math.random;
+  const timeoutMs = options.timeoutMs ?? 2500;
+  async function report(input) {
+    const eventId = randomUUID3().replace(/-/g, "");
+    write(
+      JSON.stringify({
+        type: "shonchoy.error",
+        eventId,
+        source: input.source,
+        name: input.name,
+        message: input.message,
+        route: input.route ?? null,
+        status: input.status ?? null,
+        requestId: input.requestId ?? null,
+        uid: input.uid ?? null,
+        release: input.release ?? config.release,
+        stack: input.stack ?? null
+      })
+    );
+    if (!config.sentry || !doFetch) return;
+    if (input.source === "client" && random() >= config.clientSampleRate) return;
+    const controller = typeof AbortController === "function" ? new AbortController() : void 0;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : void 0;
+    try {
+      const response = await doFetch(config.sentry.envelopeUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-sentry-envelope",
+          "x-sentry-auth": `Sentry sentry_version=7, sentry_key=${config.sentry.publicKey}, sentry_client=shonchoy/1.0`
+        },
+        body: buildSentryEnvelope(input, config, eventId, /* @__PURE__ */ new Date()),
+        signal: controller?.signal
+      });
+      if (!response.ok) {
+        write(JSON.stringify({ type: "shonchoy.error-forward", ok: false, status: response.status }));
+      }
+    } catch {
+      write(JSON.stringify({ type: "shonchoy.error-forward", ok: false, status: 0 }));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return {
+    config,
+    report,
+    captureException: (error, context) => report(toErrorReport(error, context))
+  };
+}
+var activeReporter = createErrorReporter({
+  config: resolveObservabilityConfig({}),
+  fetch: void 0
+});
+function setErrorReporter(reporter) {
+  activeReporter = reporter;
+}
+function getErrorReporter() {
+  return activeReporter;
+}
+function captureServerError(error, context = {}) {
+  void activeReporter.captureException(error, { source: "server", ...context }).catch(() => void 0);
+}
+var REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+function requestContext(options = {}) {
+  const write = options.write ?? ((line) => console.info(line));
+  const now = options.now ?? (() => Date.now());
+  return (req, res, next) => {
+    const observed = req;
+    const incoming = String(req.headers["x-request-id"] ?? req.headers["x-vercel-id"] ?? "");
+    const requestId2 = REQUEST_ID_PATTERN.test(incoming) ? incoming : randomUUID3();
+    observed.requestId = requestId2;
+    res.setHeader("X-Request-Id", requestId2);
+    const started = now();
+    const path3 = scrubUrl(req.originalUrl ?? req.url);
+    if (path3.startsWith("/api/")) {
+      res.on("finish", () => {
+        write(
+          JSON.stringify({
+            type: "shonchoy.http",
+            method: req.method,
+            path: path3,
+            status: res.statusCode,
+            ms: Math.max(0, Math.round(now() - started)),
+            requestId: requestId2,
+            uid: observed.user?.uid ?? null
+          })
+        );
+      });
+    }
+    next();
+  };
+}
+function errorHandler() {
+  return (error, req, res, next) => {
+    const observed = req;
+    const rawStatus = Number(error?.status ?? error?.statusCode);
+    const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+    if (status >= 500) {
+      captureServerError(error, {
+        route: observed.originalUrl ?? observed.url,
+        status,
+        requestId: observed.requestId,
+        uid: observed.user?.uid
+      });
+    }
+    if (res.headersSent) return next(error);
+    const message = status === 413 ? "The request is too large." : status >= 500 ? "Something went wrong on the server. Please try again." : "The request could not be read.";
+    return res.status(status).json({ error: message, requestId: observed.requestId });
+  };
+}
+var CLIENT_KINDS = /* @__PURE__ */ new Set(["error", "unhandledrejection", "react"]);
+function parseClientErrorPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const raw = body;
+  const message = scrubText(raw.message, MAX_MESSAGE).trim();
+  if (!message) return null;
+  const kind = CLIENT_KINDS.has(String(raw.kind)) ? String(raw.kind) : "error";
+  if (/ResizeObserver loop|Script error\.?$|chrome-extension:|moz-extension:/i.test(`${message} ${String(raw.stack ?? "")}`)) {
+    return null;
+  }
+  return {
+    kind,
+    name: scrubText(raw.name || "Error", 80),
+    message,
+    stack: raw.stack ? scrubText(raw.stack, MAX_STACK) : void 0,
+    url: raw.url ? scrubUrl(raw.url) : void 0,
+    release: raw.release ? scrubText(raw.release, 40) : void 0
+  };
+}
+function createIntakeLimiter(options) {
+  const now = options.now ?? (() => Date.now());
+  const hits = /* @__PURE__ */ new Map();
+  return (key) => {
+    const t = now();
+    if (hits.size > 5e3) {
+      for (const [k, v] of hits) if (v.resetAt <= t) hits.delete(k);
+    }
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= t) {
+      hits.set(key, { count: 1, resetAt: t + options.windowMs });
+      return true;
+    }
+    if (entry.count >= options.max) return false;
+    entry.count += 1;
+    return true;
+  };
+}
+function clientIp(req) {
+  const header = (name) => {
+    const value = req.headers[name];
+    return (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim();
+  };
+  return (header("x-vercel-forwarded-for") || header("x-real-ip") || req.socket?.remoteAddress || header("x-forwarded-for") || "unknown").slice(0, 64);
+}
+function clientErrorIntake(options = {}) {
+  const reporter = options.reporter ?? getErrorReporter;
+  const allow = options.allow ?? createIntakeLimiter({ windowMs: 6e4, max: 20 });
+  return (req, res) => {
+    if (!allow(clientIp(req))) {
+      return res.status(429).json({ error: "Too many error reports." });
+    }
+    const payload = parseClientErrorPayload(req.body);
+    if (payload) {
+      void reporter().report({
+        source: "client",
+        name: payload.name,
+        message: payload.message,
+        stack: payload.stack,
+        route: payload.url,
+        release: payload.release,
+        requestId: req.requestId,
+        tags: { kind: payload.kind }
+      }).catch(() => void 0);
+    }
+    return res.status(202).json({ ok: true });
+  };
+}
+var processHandlersInstalled = false;
+function installProcessHandlers(proc = process) {
+  if (processHandlersInstalled) return;
+  processHandlersInstalled = true;
+  proc.on("unhandledRejection", (reason) => {
+    captureServerError(reason, { route: "process:unhandledRejection" });
+  });
+  proc.on("uncaughtException", (error) => {
+    void getErrorReporter().captureException(error, { source: "server", route: "process:uncaughtException" }).finally(() => proc.exit(1));
+  });
+}
+function originOnly(value) {
+  const text2 = String(value ?? "").slice(0, 300);
+  if (!text2) return "";
+  if (/^(inline|eval|data|blob|self|wasm-eval|trusted-types-sink)$/i.test(text2)) return text2.toLowerCase();
+  try {
+    return new URL(text2).origin;
+  } catch {
+    return scrubUrl(text2).slice(0, 100);
+  }
+}
+function parseCspReports(body) {
+  const raw = [];
+  if (Array.isArray(body)) {
+    for (const entry of body.slice(0, 20)) {
+      if (entry && typeof entry === "object" && entry.type === "csp-violation") {
+        const b = entry.body;
+        if (b && typeof b === "object") raw.push(b);
+      }
+    }
+  } else if (body && typeof body === "object") {
+    const legacy = body["csp-report"];
+    if (legacy && typeof legacy === "object") raw.push(legacy);
+  }
+  return raw.map((r) => ({
+    directive: scrubText(r["effective-directive"] ?? r.effectiveDirective ?? r["violated-directive"] ?? "", 60),
+    blocked: originOnly(r["blocked-uri"] ?? r.blockedURL ?? ""),
+    page: scrubUrl(String(r["document-uri"] ?? r.documentURL ?? "").replace(/^https?:\/\/[^/]+/, "")),
+    disposition: scrubText(r.disposition ?? "report", 10)
+  })).filter((v) => v.directive);
+}
+function cspReportIntake(options = {}) {
+  const write = options.write ?? ((line) => console.warn(line));
+  const allow = options.allow ?? createIntakeLimiter({ windowMs: 6e4, max: 30 });
+  return (req, res) => {
+    if (allow(clientIp(req))) {
+      for (const violation of parseCspReports(req.body)) {
+        write(JSON.stringify({ type: "shonchoy.csp", ...violation }));
+      }
+    }
+    return res.status(204).end();
+  };
+}
+
+// server/legal.ts
+function toIso(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  return String(value ?? "");
+}
+function createFirestoreConsentStore(db) {
+  const ref = (uid, version) => db.collection("users").doc(uid).collection("legalConsents").doc(version);
+  const read = (data) => ({
+    version: String(data.version),
+    locale: isLegalLocale(data.locale) ? data.locale : "en",
+    acceptedAt: toIso(data.acceptedAt)
+  });
+  return {
+    async get(uid, version) {
+      const snap = await ref(uid, version).get();
+      return snap.exists ? read(snap.data()) : null;
+    },
+    async accept(uid, version, locale, now) {
+      const doc = ref(uid, version);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(doc);
+        if (snap.exists) return read(snap.data());
+        tx.create(doc, { version, locale, acceptedAt: now, uid });
+        return { version, locale, acceptedAt: now.toISOString() };
+      });
+    }
+  };
+}
+function requireVerifiedOwner(req, res, next) {
+  if (!req.user?.uid) {
+    return res.status(401).json({ error: "Unauthorized: Missing authentication token.", code: "shonchoy/unauthorized" });
+  }
+  if (!req.user.email_verified) {
+    return res.status(403).json({ error: "A verified owner account is required.", code: "shonchoy/forbidden" });
+  }
+  return next();
+}
+function mountLegalRoutes(deps) {
+  const { app: app2, requireAuth, limiter, store } = deps;
+  const version = deps.version ?? LEGAL_VERSION;
+  const now = deps.now ?? (() => /* @__PURE__ */ new Date());
+  const failed = (res, error, req) => {
+    captureServerError(error, {
+      route: "/api/v1/legal/consent",
+      status: 503,
+      requestId: req.requestId,
+      uid: req.user?.uid
+    });
+    return res.status(503).json({ error: "Could not reach the account service. Please try again.", code: "shonchoy/unavailable" });
+  };
+  app2.get("/api/v1/legal/consent", requireAuth, requireVerifiedOwner, limiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const record = await store.get(req.user.uid, version);
+      return res.json({ version, accepted: Boolean(record), acceptedAt: record?.acceptedAt ?? null });
+    } catch (error) {
+      return failed(res, error, req);
+    }
+  });
+  app2.post("/api/v1/legal/consent", requireAuth, requireVerifiedOwner, limiter, async (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body.version !== "string" || !isLegalLocale(body.locale)) {
+      return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
+    }
+    if (body.version !== version) {
+      return res.status(409).json({
+        error: "The terms have changed. Please read the new version.",
+        code: "shonchoy/legal-version-changed",
+        version
+      });
+    }
+    try {
+      const record = await store.accept(req.user.uid, version, body.locale, now());
+      return res.json({ version, accepted: true, acceptedAt: record.acceptedAt });
+    } catch (error) {
+      return failed(res, error, req);
+    }
+  });
+}
+
+// server/billing.ts
+import { z as z3 } from "zod";
+
+// services/subscriptionBilling.ts
+var SHONCHOY_SUBSCRIPTION_MONTHLY_BDT = 500;
+var SHONCHOY_SUBSCRIPTION_YEARLY_BDT = 5e3;
+
+// domain/billing.ts
+var TRIAL_DAYS = 7;
+var GRACE_DAYS = 7;
+var DAY_MS = 864e5;
+var PLANS = {
+  monthly: {
+    id: "monthly",
+    months: 1,
+    priceBdt: SHONCHOY_SUBSCRIPTION_MONTHLY_BDT,
+    name: { en: "Monthly", bn: "\u09AE\u09BE\u09B8\u09BF\u0995" }
+  },
+  yearly: {
+    id: "yearly",
+    months: 12,
+    priceBdt: SHONCHOY_SUBSCRIPTION_YEARLY_BDT,
+    name: { en: "Yearly", bn: "\u09AC\u09BE\u09B0\u09CD\u09B7\u09BF\u0995" }
+  }
+};
+function isPlanId(value) {
+  return value === "monthly" || value === "yearly";
+}
+function time(iso2) {
+  const t = iso2 ? Date.parse(iso2) : NaN;
+  return Number.isFinite(t) ? t : 0;
+}
+function newBillingRecord(now) {
+  return {
+    plan: null,
+    trialEndsAt: new Date(now.getTime() + TRIAL_DAYS * DAY_MS).toISOString(),
+    paidUntil: null
+  };
+}
+function billingState(record, now) {
+  const at = now.getTime();
+  const trialEnd = time(record.trialEndsAt);
+  const paidEnd = time(record.paidUntil);
+  const everPaid = paidEnd > 0;
+  const periodEnd = Math.max(trialEnd, paidEnd);
+  const readOnlyAt = everPaid && paidEnd >= trialEnd ? paidEnd + GRACE_DAYS * DAY_MS : trialEnd;
+  let status;
+  if (paidEnd > at) status = "active";
+  else if (trialEnd > at) status = "trial";
+  else if (readOnlyAt > at) status = "grace";
+  else status = "read-only";
+  const until = status === "grace" ? readOnlyAt : periodEnd;
+  return {
+    status,
+    periodEndsAt: new Date(periodEnd).toISOString(),
+    readOnlyAt: new Date(readOnlyAt).toISOString(),
+    daysLeft: Math.max(0, Math.ceil((until - at) / DAY_MS)),
+    writable: status !== "read-only"
+  };
+}
+function addMonths(from, months) {
+  const result = new Date(from.getTime());
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+  result.setUTCDate(Math.min(day, lastDay));
+  return result;
+}
+function extendPaidUntil(record, months, now) {
+  const start = Math.max(now.getTime(), time(record.paidUntil), time(record.trialEndsAt));
+  return addMonths(new Date(start), months).toISOString();
+}
+function shopPaymentReference(ownerId) {
+  const clean = ownerId.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return `SH-${clean.slice(0, 8)}`;
+}
+
+// server/staff.ts
+import { FieldValue as FieldValue8 } from "firebase-admin/firestore";
+import { z as z2 } from "zod";
+var MAX_STAFF_PER_SHOP = 10;
+var MEMBERSHIP_CACHE_MS = 3e4;
+var SHOP_HEADER = "x-shonchoy-shop";
+var StaffError = class extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function normalizeEmail(value) {
+  return value.trim().toLowerCase();
+}
+var emailSchema = z2.string().trim().max(254).email().transform(normalizeEmail).refine((email) => !email.includes("/"));
+function iso(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : "";
+}
+function createFirestoreStaffStore(db) {
+  const memberRef = (ownerId, uid) => db.doc(`users/${ownerId}/staff/${uid}`);
+  const membershipRef = (uid) => db.doc(`staffMemberships/${uid}`);
+  const inviteRef = (email) => db.doc(`staffInvites/${email}`);
+  const toMember = (data) => ({
+    uid: String(data.uid),
+    name: String(data.name ?? ""),
+    email: String(data.email ?? ""),
+    role: "cashier",
+    active: data.active === true,
+    addedAt: iso(data.addedAt)
+  });
+  const toInvite = (data) => ({
+    email: String(data.email),
+    ownerId: String(data.ownerId),
+    role: "cashier",
+    businessName: String(data.businessName ?? ""),
+    invitedAt: iso(data.invitedAt)
+  });
+  return {
+    async getMember(ownerId, uid) {
+      const snap = await memberRef(ownerId, uid).get();
+      return snap.exists ? toMember(snap.data()) : null;
+    },
+    async membershipOf(uid) {
+      const snap = await membershipRef(uid).get();
+      const data = snap.data();
+      return snap.exists && data?.active === true ? { ownerId: String(data.ownerId), role: "cashier" } : null;
+    },
+    async inviteFor(email) {
+      const snap = await inviteRef(email).get();
+      return snap.exists ? toInvite(snap.data()) : null;
+    },
+    async list(ownerId) {
+      const [members, invites] = await Promise.all([
+        db.collection(`users/${ownerId}/staff`).where("active", "==", true).get(),
+        db.collection("staffInvites").where("ownerId", "==", ownerId).get()
+      ]);
+      return {
+        members: members.docs.map((d) => toMember(d.data())),
+        invites: invites.docs.map((d) => toInvite(d.data()))
+      };
+    },
+    async invite(ownerId, email, businessName, now) {
+      return db.runTransaction(async (tx) => {
+        const ref = inviteRef(email);
+        const existing = await tx.get(ref);
+        if (existing.exists) {
+          const invite = toInvite(existing.data());
+          if (invite.ownerId !== ownerId) {
+            throw new StaffError("shonchoy/staff-invite-taken", "This email already has an invite from another shop.", 409);
+          }
+          return invite;
+        }
+        const [active, open] = await Promise.all([
+          tx.get(db.collection(`users/${ownerId}/staff`).where("active", "==", true)),
+          tx.get(db.collection("staffInvites").where("ownerId", "==", ownerId))
+        ]);
+        if (active.size + open.size >= MAX_STAFF_PER_SHOP) {
+          throw new StaffError("shonchoy/staff-limit", `A shop can have at most ${MAX_STAFF_PER_SHOP} staff.`, 409);
+        }
+        tx.create(ref, { email, ownerId, role: "cashier", businessName, invitedAt: now });
+        return { email, ownerId, role: "cashier", businessName, invitedAt: now.toISOString() };
+      });
+    },
+    async revokeInvite(ownerId, email) {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(inviteRef(email));
+        if (snap.exists && snap.data().ownerId === ownerId) tx.delete(inviteRef(email));
+      });
+    },
+    async accept(uid, email, name, ownerId, now) {
+      return db.runTransaction(async (tx) => {
+        const [invite, membership] = await Promise.all([tx.get(inviteRef(email)), tx.get(membershipRef(uid))]);
+        if (!invite.exists || invite.data().ownerId !== ownerId) {
+          throw new StaffError("shonchoy/staff-invite-missing", "This invite is no longer open.", 404);
+        }
+        if (membership.exists && membership.data().active === true) {
+          throw new StaffError("shonchoy/staff-already-member", "Leave your current shop first.", 409);
+        }
+        const record = { uid, name, email, role: "cashier", active: true, addedAt: now };
+        tx.set(memberRef(ownerId, uid), record);
+        tx.set(membershipRef(uid), { ownerId, role: "cashier", active: true, updatedAt: now });
+        tx.delete(inviteRef(email));
+        return { uid, name, email, role: "cashier", active: true, addedAt: now.toISOString() };
+      });
+    },
+    async decline(email) {
+      await inviteRef(email).delete();
+    },
+    async remove(ownerId, uid, now) {
+      await db.runTransaction(async (tx) => {
+        const [member, membership] = await Promise.all([tx.get(memberRef(ownerId, uid)), tx.get(membershipRef(uid))]);
+        if (member.exists) tx.update(memberRef(ownerId, uid), { active: false, removedAt: now });
+        if (membership.exists && membership.data().ownerId === ownerId) {
+          tx.update(membershipRef(uid), { active: false, updatedAt: FieldValue8.serverTimestamp() });
+        }
+      });
+    }
+  };
+}
+function shopOf(req) {
+  const shop = req.shop;
+  if (!shop) throw new Error("resolveShop must run before shopOf");
+  return shop;
+}
+function displayName(user) {
+  const raw = user.name || (user.email ? user.email.split("@")[0] : "") || "Staff";
+  return raw.slice(0, 80);
+}
+function createShopResolver(options) {
+  const now = options.now ?? Date.now;
+  const cacheMs = options.cacheMs ?? MEMBERSHIP_CACHE_MS;
+  const cache = /* @__PURE__ */ new Map();
+  const middleware = async (req, res, next) => {
+    const authReq = req;
+    const user = authReq.user;
+    if (!user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+    const header = req.headers[SHOP_HEADER];
+    const requested = (Array.isArray(header) ? header[0] : header)?.trim();
+    const name = displayName(user);
+    if (!requested || requested === user.uid) {
+      authReq.shop = { ownerId: user.uid, role: "owner", actor: { uid: user.uid, role: "owner", name } };
+      return next();
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(requested)) {
+      return res.status(400).json({ error: "Invalid shop.", code: "shonchoy/invalid-request" });
+    }
+    const cacheKey = `${requested}/${user.uid}`;
+    const cachedUntil = cache.get(cacheKey) ?? 0;
+    if (cachedUntil <= now()) {
+      try {
+        const member = await options.store.getMember(requested, user.uid);
+        if (!member?.active) {
+          cache.delete(cacheKey);
+          return res.status(403).json({ error: "You are not staff at this shop.", code: "shonchoy/not-staff" });
+        }
+        cache.set(cacheKey, now() + cacheMs);
+        if (cache.size > 5e3) cache.clear();
+      } catch (error) {
+        captureServerError(error, { route: "staff:resolve", status: 503, uid: user.uid });
+        return res.status(503).json({ error: "Could not check staff access. Please try again.", code: "shonchoy/unavailable" });
+      }
+    }
+    authReq.shop = { ownerId: requested, role: "cashier", actor: { uid: user.uid, role: "cashier", name } };
+    return next();
+  };
+  return {
+    middleware,
+    forget(ownerId, uid) {
+      cache.delete(`${ownerId}/${uid}`);
+    }
+  };
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const shop = req.shop;
+    if (!shop || !roles.includes(shop.role)) {
+      return res.status(403).json({
+        error: "Only the shop owner can do this.",
+        code: "shonchoy/owner-only"
+      });
+    }
+    return next();
+  };
+}
+function requireVerified(req, res, next) {
+  if (!req.user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+  if (!req.user.email_verified || !req.user.email) {
+    return res.status(403).json({ error: "A verified account is required.", code: "shonchoy/forbidden" });
+  }
+  return next();
+}
+function mountStaffRoutes(deps) {
+  const { app: app2, requireAuth, limiter, store, resolver } = deps;
+  const now = deps.now ?? (() => /* @__PURE__ */ new Date());
+  const pre = [requireAuth, requireVerified, limiter];
+  const handle = (route, fn) => async (req, res) => {
+    try {
+      const body = await fn(req, res);
+      if (!res.headersSent) res.json(body ?? { ok: true });
+    } catch (error) {
+      if (error instanceof StaffError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      if (error instanceof z2.ZodError) {
+        return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
+      }
+      captureServerError(error, { route, status: 503, uid: req.user?.uid });
+      return res.status(503).json({ error: "Could not reach the account service. Please try again.", code: "shonchoy/unavailable" });
+    }
+  };
+  const ownOnly = async (req, res, next) => {
+    const uid = req.user.uid;
+    try {
+      if (await store.membershipOf(uid)) {
+        return res.status(403).json({ error: "Only the shop owner can do this.", code: "shonchoy/owner-only" });
+      }
+    } catch (error) {
+      captureServerError(error, { route: "staff:owner-check", status: 503, uid });
+      return res.status(503).json({ error: "Could not check staff access. Please try again.", code: "shonchoy/unavailable" });
+    }
+    return next();
+  };
+  app2.get(
+    "/api/v1/staff/me",
+    ...pre,
+    handle("/api/v1/staff/me", async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const uid = req.user.uid;
+      const email = normalizeEmail(req.user.email);
+      const [membership, invite] = await Promise.all([store.membershipOf(uid), store.inviteFor(email)]);
+      return {
+        uid,
+        session: membership ? { ownerId: membership.ownerId, role: "cashier" } : { ownerId: uid, role: "owner" },
+        businessName: membership ? await deps.businessNameOf(membership.ownerId) : null,
+        pendingInvite: invite && invite.ownerId !== uid && !membership ? { ownerId: invite.ownerId, businessName: invite.businessName, role: invite.role } : null
+      };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/accept",
+    ...pre,
+    handle("/api/v1/staff/accept", async (req) => {
+      const { ownerId } = z2.object({ ownerId: z2.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).parse(req.body ?? {});
+      const user = req.user;
+      if (ownerId === user.uid) throw new StaffError("shonchoy/invalid-request", "You own this shop.", 400);
+      const member = await store.accept(user.uid, normalizeEmail(user.email), displayName(user), ownerId, now());
+      return { session: { ownerId, role: "cashier" }, member };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/decline",
+    ...pre,
+    handle("/api/v1/staff/decline", async (req) => {
+      await store.decline(normalizeEmail(req.user.email));
+      return { ok: true };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/leave",
+    ...pre,
+    handle("/api/v1/staff/leave", async (req) => {
+      const uid = req.user.uid;
+      const membership = await store.membershipOf(uid);
+      if (membership) {
+        await store.remove(membership.ownerId, uid, now());
+        resolver.forget(membership.ownerId, uid);
+      }
+      return { session: { ownerId: uid, role: "owner" } };
+    })
+  );
+  app2.get(
+    "/api/v1/staff",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff", async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return store.list(req.user.uid);
+    })
+  );
+  app2.post(
+    "/api/v1/staff/invites",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/invites", async (req) => {
+      const { email } = z2.object({ email: emailSchema }).parse(req.body ?? {});
+      const ownerId = req.user.uid;
+      if (email === normalizeEmail(req.user.email)) {
+        throw new StaffError("shonchoy/invalid-request", "You cannot invite yourself.", 400);
+      }
+      const invite = await store.invite(ownerId, email, (await deps.businessNameOf(ownerId)).slice(0, 120), now());
+      return { invite };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/invites/revoke",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/invites/revoke", async (req) => {
+      const { email } = z2.object({ email: emailSchema }).parse(req.body ?? {});
+      await store.revokeInvite(req.user.uid, email);
+      return { ok: true };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/members/:uid/remove",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/members/:uid/remove", async (req) => {
+      const uid = z2.string().regex(/^[A-Za-z0-9_-]{1,128}$/).parse(req.params.uid);
+      const ownerId = req.user.uid;
+      await store.remove(ownerId, uid, now());
+      resolver.forget(ownerId, uid);
+      return { ok: true };
+    })
+  );
+}
+
+// server/billing.ts
+var BILLING_CACHE_MS = 3e4;
+var HISTORY_LIMIT = 24;
+var PAYMENT_METHODS2 = ["bkash", "nagad", "bank", "cash", "card", "other"];
+var BillingError = class extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function toIso2(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : "";
+}
+function readRecord(data) {
+  return {
+    plan: isPlanId(data.plan) ? data.plan : null,
+    trialEndsAt: toIso2(data.trialEndsAt),
+    paidUntil: data.paidUntil ? toIso2(data.paidUntil) : null
+  };
+}
+function readEvent(id3, data) {
+  return {
+    id: id3,
+    kind: "payment",
+    plan: isPlanId(data.plan) ? data.plan : "monthly",
+    months: Number(data.months) || 0,
+    amount: Number(data.amount) || 0,
+    method: PAYMENT_METHODS2.includes(String(data.method)) ? data.method : "other",
+    reference: String(data.reference ?? ""),
+    paidUntil: toIso2(data.paidUntil),
+    recordedBy: String(data.recordedBy ?? ""),
+    recordedAt: toIso2(data.recordedAt)
+  };
+}
+function createFirestoreBillingStore(db) {
+  const recordRef = (ownerId) => db.collection("users").doc(ownerId).collection("billing").doc("current");
+  const eventsRef = (ownerId) => db.collection("users").doc(ownerId).collection("billingEvents");
+  const store = (record, now) => ({
+    plan: record.plan,
+    trialEndsAt: new Date(record.trialEndsAt),
+    paidUntil: record.paidUntil ? new Date(record.paidUntil) : null,
+    updatedAt: now
+  });
+  return {
+    async ensure(ownerId, now) {
+      const ref = recordRef(ownerId);
+      const snap = await ref.get();
+      if (snap.exists) return readRecord(snap.data());
+      return db.runTransaction(async (tx) => {
+        const again = await tx.get(ref);
+        if (again.exists) return readRecord(again.data());
+        const record = newBillingRecord(now);
+        tx.create(ref, { ...store(record, now), ownerId, createdAt: now });
+        return record;
+      });
+    },
+    async recordPayment(ownerId, input, now) {
+      const ref = recordRef(ownerId);
+      const eventRef = eventsRef(ownerId).doc(input.requestId);
+      return db.runTransaction(async (tx) => {
+        const [snap, prior] = await Promise.all([tx.get(ref), tx.get(eventRef)]);
+        const current = snap.exists ? readRecord(snap.data()) : newBillingRecord(now);
+        if (prior.exists) {
+          return { record: current, event: readEvent(prior.id, prior.data()), replayed: true };
+        }
+        const paidUntil = extendPaidUntil(current, input.months, now);
+        const record = { ...current, plan: input.plan, paidUntil };
+        const event = {
+          id: input.requestId,
+          kind: "payment",
+          plan: input.plan,
+          months: input.months,
+          amount: input.amount,
+          method: input.method,
+          reference: input.reference,
+          paidUntil,
+          recordedBy: input.recordedBy,
+          recordedAt: now.toISOString()
+        };
+        if (snap.exists) tx.update(ref, store(record, now));
+        else tx.create(ref, { ...store(record, now), ownerId, createdAt: now });
+        tx.create(eventRef, {
+          ...event,
+          paidUntil: new Date(paidUntil),
+          recordedAt: now,
+          ownerId
+        });
+        return { record, event, replayed: false };
+      });
+    },
+    async history(ownerId, limit) {
+      const snap = await eventsRef(ownerId).orderBy("recordedAt", "desc").limit(limit).get();
+      return snap.docs.map((d) => readEvent(d.id, d.data()));
+    }
+  };
+}
+function createBillingGuard(options) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const cacheMs = options.cacheMs ?? BILLING_CACHE_MS;
+  const cache = /* @__PURE__ */ new Map();
+  async function record(ownerId) {
+    const hit = cache.get(ownerId);
+    const at = now().getTime();
+    if (hit && hit.until > at) return hit.record;
+    const fresh = await options.store.ensure(ownerId, now());
+    if (cache.size > 5e3) cache.clear();
+    cache.set(ownerId, { record: fresh, until: at + cacheMs });
+    return fresh;
+  }
+  return {
+    record,
+    async state(ownerId) {
+      const r = await record(ownerId);
+      return { record: r, state: billingState(r, now()) };
+    },
+    forget(ownerId) {
+      cache.delete(ownerId);
+    },
+    /**
+     * Ledger writes stop once the trial, or a paid period and its grace days,
+     * have ended. Runs after the shop is resolved, so a cashier is checked
+     * against the owner's subscription. If billing cannot be read, the write
+     * goes ahead: a billing outage must never stop a shop from trading.
+     */
+    requireWritable: (async (req, res, next) => {
+      let ownerId = "";
+      try {
+        ownerId = shopOf(req).ownerId;
+        const r = await record(ownerId);
+        const s = billingState(r, now());
+        if (!s.writable) {
+          return res.status(402).json({
+            error: "The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.",
+            code: "shonchoy/billing-expired",
+            details: { readOnlyAt: s.readOnlyAt }
+          });
+        }
+      } catch (error) {
+        captureServerError(error, { route: "billing-guard", status: 200, uid: ownerId || void 0 });
+      }
+      return next();
+    })
+  };
+}
+function billingConfigFromEnv(env) {
+  return {
+    adminUids: new Set(
+      (env.SHONCHOY_ADMIN_UIDS ?? "").split(",").map((uid) => uid.trim()).filter((uid) => /^[A-Za-z0-9_-]{1,128}$/.test(uid))
+    )
+  };
+}
+var paymentSchema = z3.object({
+  ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  requestId: z3.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+  plan: z3.enum(["monthly", "yearly"]),
+  /** How many months (monthly) or years (yearly) this payment covers. */
+  periods: z3.number().int().min(1).max(12),
+  amount: z3.number().nonnegative().max(1e6),
+  method: z3.enum(PAYMENT_METHODS2),
+  reference: z3.string().trim().max(80)
+}).strict();
+var lookupSchema = z3.union([
+  z3.object({ email: z3.string().trim().toLowerCase().email().max(254) }).strict(),
+  z3.object({ ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict()
+]);
+function mountBillingRoutes(deps) {
+  const { app: app2, requireAuth, resolveShop, limiter, store, guard, config } = deps;
+  const now = deps.now ?? (() => /* @__PURE__ */ new Date());
+  const verified = (req, res, next) => {
+    const user = req.user;
+    if (!user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+    if (!user.email_verified) {
+      return res.status(403).json({ error: "A verified account is required.", code: "shonchoy/forbidden" });
+    }
+    return next();
+  };
+  const isAdmin = (req) => config.adminUids.has(req.user?.uid ?? "");
+  const adminOnly = (req, res, next) => isAdmin(req) ? next() : res.status(403).json({ error: "Only the Shonchoy operator can do this.", code: "shonchoy/admin-only" });
+  const fail = (res, error, route, uid) => {
+    if (error instanceof z3.ZodError) {
+      return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
+    }
+    if (error instanceof BillingError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    captureServerError(error, { route, status: 503, uid });
+    return res.status(503).json({ error: "Billing is unavailable. Try again.", code: "shonchoy/unavailable" });
+  };
+  const plans = () => Object.keys(PLANS).map((id3) => ({
+    id: id3,
+    months: PLANS[id3].months,
+    priceBdt: PLANS[id3].priceBdt
+  }));
+  const view = async (ownerId, full) => {
+    const { record, state } = await guard.state(ownerId);
+    const base = {
+      plan: record.plan,
+      ...state,
+      trialEndsAt: record.trialEndsAt,
+      paidUntil: record.paidUntil
+    };
+    if (!full) return base;
+    return {
+      ...base,
+      reference: shopPaymentReference(ownerId),
+      plans: plans(),
+      history: await store.history(ownerId, HISTORY_LIMIT)
+    };
+  };
+  app2.get("/api/v1/billing", requireAuth, verified, resolveShop, limiter, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const shop = shopOf(req);
+    try {
+      return res.json({
+        role: shop.role,
+        admin: isAdmin(req),
+        ...await view(shop.ownerId, shop.role === "owner")
+      });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing", shop.ownerId);
+    }
+  });
+  app2.post("/api/v1/billing/admin/lookup", requireAuth, verified, adminOnly, limiter, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const query = lookupSchema.parse(req.body);
+      const owner = await deps.findOwner(query);
+      if (!owner) {
+        return res.status(404).json({ error: "No Shonchoy account matches.", code: "shonchoy/shop-not-found" });
+      }
+      return res.json({
+        ownerId: owner.uid,
+        email: owner.email,
+        businessName: await deps.businessNameOf(owner.uid),
+        ...await view(owner.uid, true)
+      });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing/admin/lookup", req.user?.uid);
+    }
+  });
+  app2.post("/api/v1/billing/admin/payments", requireAuth, verified, adminOnly, limiter, async (req, res) => {
+    const admin = req.user;
+    try {
+      const body = paymentSchema.parse(req.body);
+      const owner = await deps.findOwner({ ownerId: body.ownerId });
+      if (!owner) {
+        return res.status(404).json({ error: "No Shonchoy account matches.", code: "shonchoy/shop-not-found" });
+      }
+      const result = await store.recordPayment(
+        body.ownerId,
+        {
+          requestId: body.requestId,
+          plan: body.plan,
+          months: PLANS[body.plan].months * body.periods,
+          amount: body.amount,
+          method: body.method,
+          reference: body.reference,
+          recordedBy: admin.email || admin.uid
+        },
+        now()
+      );
+      guard.forget(body.ownerId);
+      return res.json({ replayed: result.replayed, event: result.event, ...await view(body.ownerId, true) });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing/admin/payments", admin.uid);
+    }
+  });
+}
+
 // server/ledger/routes.ts
 import { ZodError } from "zod";
 
 // server/ledger/schemas.ts
-import { z as z2 } from "zod";
-var id2 = z2.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
-var requestId = z2.string().trim().min(1).max(256);
-var paymentMethod = z2.enum(["cash", "bkash", "nagad"]);
-var money = z2.number().finite().gt(0).max(2e9);
-var nonNegInt = z2.number().int().min(0).max(1e7);
-var positiveInt = z2.number().int().positive().max(1e7);
-var saleBodySchema = z2.object({
+import { z as z4 } from "zod";
+var id2 = z4.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+var requestId = z4.string().trim().min(1).max(256);
+var paymentMethod = z4.enum(["cash", "bkash", "nagad"]);
+var money = z4.number().finite().gt(0).max(2e9);
+var nonNegInt = z4.number().int().min(0).max(1e7);
+var positiveInt = z4.number().int().positive().max(1e7);
+var saleBodySchema = z4.object({
   requestId,
   customerId: id2.optional(),
-  customerName: z2.string().trim().min(1).max(160),
-  customerPhone: z2.string().max(40).optional(),
-  customerEmail: z2.string().max(254).optional(),
-  customerAddress: z2.string().max(300).optional(),
-  items: z2.array(
-    z2.object({
+  customerName: z4.string().trim().min(1).max(160),
+  customerPhone: z4.string().max(40).optional(),
+  customerEmail: z4.string().max(254).optional(),
+  customerAddress: z4.string().max(300).optional(),
+  items: z4.array(
+    z4.object({
       itemId: id2,
       quantity: positiveInt
     })
   ).min(1).max(50),
   // Client vatRate is ignored; the server owns VAT (launch: always 0).
-  paid: z2.boolean(),
+  paid: z4.boolean(),
   paymentMethod: paymentMethod.optional(),
-  transactionId: z2.string().max(64).optional(),
+  transactionId: z4.string().max(64).optional(),
   expectedTotal: money.optional()
 });
-var paymentBodySchema = z2.object({
+var paymentBodySchema = z4.object({
   invoiceId: id2,
   method: paymentMethod,
-  transactionId: z2.string().trim().min(1).max(64),
+  transactionId: z4.string().trim().min(1).max(64),
   amount: money
 });
-var cancelBodySchema = z2.object({
+var cancelBodySchema = z4.object({
   requestId,
-  reason: z2.string().trim().max(300).optional(),
+  reason: z4.string().trim().max(300).optional(),
   refundMethod: paymentMethod.optional()
 });
-var stockCountSchema = z2.object({
+var stockCountSchema = z4.object({
   requestId,
   itemId: id2,
-  reason: z2.enum(["count", "opening"]),
+  reason: z4.enum(["count", "opening"]),
   expectedFrom: nonNegInt,
   quantity: nonNegInt
 });
-var stockDeltaSchema = z2.object({
+var stockDeltaSchema = z4.object({
   requestId,
   itemId: id2,
-  reason: z2.enum(["damage", "received"]),
-  delta: z2.number().int().min(-1e7).max(1e7).refine((n) => n !== 0, {
+  reason: z4.enum(["damage", "received"]),
+  delta: z4.number().int().min(-1e7).max(1e7).refine((n) => n !== 0, {
     message: "delta must be non-zero"
   })
 });
-var stockAdjustBodySchema = z2.union([stockCountSchema, stockDeltaSchema]);
-var createItemBodySchema = z2.object({
+var stockAdjustBodySchema = z4.union([stockCountSchema, stockDeltaSchema]);
+var createItemBodySchema = z4.object({
   requestId,
-  name: z2.string().trim().min(1).max(160),
-  sku: z2.string().trim().min(1).max(64),
-  category: z2.string().trim().max(80).optional(),
+  name: z4.string().trim().min(1).max(160),
+  sku: z4.string().trim().min(1).max(64),
+  category: z4.string().trim().max(80).optional(),
   quantity: nonNegInt,
   price: money,
-  lowStockThreshold: z2.number().int().min(1).max(1e6).optional().default(5)
+  lowStockThreshold: z4.number().int().min(1).max(1e6).optional().default(5)
 });
-var archiveBodySchema = z2.object({
+var archiveBodySchema = z4.object({
   requestId
 });
-var calendarDay = z2.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(
+var calendarDay = z4.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(
   (value) => !Number.isNaN((/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).getTime()) && (/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).toISOString().slice(0, 10) === value,
   "day must be a real calendar date"
 );
-var dayEndQuerySchema = z2.object({
+var dayEndQuerySchema = z4.object({
   day: calendarDay
 });
 
 // server/ledger/routes.ts
-function requireVerifiedOwner(req, res, next) {
+var ownShop = (req, _res, next) => {
+  const user = req.user;
+  req.shop = {
+    ownerId: user.uid,
+    role: "owner",
+    actor: { uid: user.uid, role: "owner", name: "Owner" }
+  };
+  next();
+};
+var OWNER = ["owner"];
+var ANY_STAFF = ["owner", "cashier"];
+function requireVerifiedOwner2(req, res, next) {
   if (!req.user?.uid) {
     return res.status(401).json({
       error: "Unauthorized: Missing authentication token.",
@@ -2388,7 +3548,6 @@ function sendError(res, error) {
       details: error.details
     });
   }
-  console.error("Ledger route failed:", error);
   return res.status(500).json({
     error: "The ledger request could not be completed.",
     code: "shonchoy/invalid-request"
@@ -2401,7 +3560,7 @@ function mountLedgerRoutes(deps) {
     const started = Date.now();
     const authReq = req;
     try {
-      const body = await handler(authReq, res);
+      const body = await withActor(shopOf(req).actor, () => handler(authReq, res));
       if (res.headersSent) return;
       const replayed = body && typeof body === "object" && "replayed" in body ? Boolean(body.replayed) : false;
       log({
@@ -2415,6 +3574,14 @@ function mountLedgerRoutes(deps) {
     } catch (error) {
       const response = sendError(res, error);
       const status = response.statusCode || 500;
+      if (status >= 500) {
+        captureServerError(error, {
+          route,
+          status,
+          requestId: req.requestId,
+          uid: authReq.user?.uid
+        });
+      }
       const code = error instanceof LedgerError ? error.code : error instanceof CustomerMatchError ? error.code : error instanceof ZodError ? "shonchoy/invalid-request" : void 0;
       log({
         route,
@@ -2426,77 +3593,89 @@ function mountLedgerRoutes(deps) {
       });
     }
   };
-  const gate = (limiter) => [requireAuth, requireVerifiedOwner, limiter];
+  const resolveShop = deps.resolveShop ?? ownShop;
+  const gate = (limiter, roles = OWNER) => [
+    requireAuth,
+    requireVerifiedOwner2,
+    resolveShop,
+    requireRole(...roles),
+    limiter
+  ];
+  const writeGate = deps.writeGate ? [deps.writeGate] : [];
+  const writing = (limiter, roles = OWNER) => [
+    ...gate(limiter, roles),
+    ...writeGate
+  ];
   app2.post(
     "/api/v1/ledger/sales",
-    ...gate(limiters.sale),
+    ...writing(limiters.sale, ANY_STAFF),
     wrap(
       "/api/v1/ledger/sales",
       (req) => req.body?.requestId,
       async (req) => {
         const body = saleBodySchema.parse(req.body);
-        return store.createSale(req.user.uid, body);
+        return store.createSale(shopOf(req).ownerId, body);
       }
     )
   );
   app2.post(
     "/api/v1/ledger/payments",
-    ...gate(limiters.payment),
+    ...writing(limiters.payment, ANY_STAFF),
     wrap(
       "/api/v1/ledger/payments",
       (req) => req.body?.transactionId,
       async (req) => {
         const body = paymentBodySchema.parse(req.body);
-        return store.recordPayment(req.user.uid, body);
+        return store.recordPayment(shopOf(req).ownerId, body);
       }
     )
   );
   app2.post(
     "/api/v1/ledger/invoices/:id/cancel",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/invoices/:id/cancel",
       (req) => req.body?.requestId,
       async (req) => {
         const body = cancelBodySchema.parse(req.body);
         const invoiceId = String(req.params.id || "");
-        return store.cancelInvoice(req.user.uid, { ...body, invoiceId });
+        return store.cancelInvoice(shopOf(req).ownerId, { ...body, invoiceId });
       }
     )
   );
   app2.post(
     "/api/v1/ledger/stock-adjustments",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/stock-adjustments",
       (req) => req.body?.requestId,
       async (req) => {
         const body = stockAdjustBodySchema.parse(req.body);
-        return store.adjustStock(req.user.uid, body);
+        return store.adjustStock(shopOf(req).ownerId, body);
       }
     )
   );
   app2.post(
     "/api/v1/ledger/items",
-    ...gate(limiters.itemCreate),
+    ...writing(limiters.itemCreate),
     wrap(
       "/api/v1/ledger/items",
       (req) => req.body?.requestId,
       async (req) => {
         const body = createItemBodySchema.parse(req.body);
-        return store.createItem(req.user.uid, body);
+        return store.createItem(shopOf(req).ownerId, body);
       }
     )
   );
   app2.post(
     "/api/v1/ledger/items/:id/archive",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/items/:id/archive",
       (req) => req.body?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveItem(req.user.uid, {
+        return store.archiveItem(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || "")
         });
@@ -2505,13 +3684,13 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/customers/:id/archive",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/customers/:id/archive",
       (req) => req.body?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveCustomer(req.user.uid, {
+        return store.archiveCustomer(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || "")
         });
@@ -2520,14 +3699,14 @@ function mountLedgerRoutes(deps) {
   );
   app2.get(
     "/api/v1/ledger/reports/day-end",
-    ...gate(limiters.report),
+    ...gate(limiters.report, ANY_STAFF),
     wrap(
       "/api/v1/ledger/reports/day-end",
       () => void 0,
       async (req) => {
         const { day } = dayEndQuerySchema.parse(req.query);
         const { invoices, payments, creditNotes } = await store.dayEnd(
-          req.user.uid,
+          shopOf(req).ownerId,
           day
         );
         return buildDayEndReport(day, invoices, payments, creditNotes);
@@ -2540,7 +3719,7 @@ function mountLedgerRoutes(deps) {
     wrap(
       "/api/v1/ledger/reports/collections",
       () => void 0,
-      async (req) => store.collections(req.user.uid)
+      async (req) => store.collections(shopOf(req).ownerId)
     )
   );
 }
@@ -2648,8 +3827,12 @@ async function createApp(options = {}) {
       `Shonchoy local Firebase: using hosted project ${boot.target.projectId} because SHONCHOY_ALLOW_HOSTED_FIREBASE=1.`
     );
   }
+  setErrorReporter(
+    options.errorReporter ?? createErrorReporter({ config: resolveObservabilityConfig(env) })
+  );
   const app2 = express();
   app2.disable("x-powered-by");
+  app2.use(requestContext());
   app2.use(
     securityHeaders({
       production: env.NODE_ENV === "production",
@@ -2671,22 +3854,59 @@ async function createApp(options = {}) {
       return next();
     } catch (err) {
       const code = typeof err.code === "string" ? err.code : "auth/unknown";
-      console.warn(`Firebase ID token verification failed (${code}).`);
+      console.warn(JSON.stringify({ type: "shonchoy.auth", outcome: "rejected", code }));
       return res.status(401).json({ error: "Unauthorized: Invalid or expired session." });
     }
   };
   const rateLimits = options.rateLimitStore ?? createFirestoreRateLimitStore(boot.database);
+  const localRateLimits = createMemoryRateLimitStore();
+  const limiterOutageReportedAt = /* @__PURE__ */ new Map();
+  const onLimiterStoreFailure = (error, meta) => {
+    console.warn(JSON.stringify({ type: "ratelimit-unavailable", scope: meta.scope, uid: meta.uid }));
+    const last = limiterOutageReportedAt.get(meta.scope) ?? 0;
+    if (Date.now() - last < 6e4) return;
+    limiterOutageReportedAt.set(meta.scope, Date.now());
+    captureServerError(error, { route: `rate-limit:${meta.scope}`, tags: { failOpen: "true" } });
+  };
   const perOwner = (windowMs, max, scope, onStoreError) => createRateLimiter({
     windowMs,
     max,
     scope,
     store: rateLimits,
     onStoreError,
+    onStoreFailure: onLimiterStoreFailure,
+    localStore: localRateLimits,
     key: (req) => req.user?.uid
   });
   app2.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, release: getErrorReporter().config.release });
   });
+  app2.get("/api/health/ready", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const started = Date.now();
+    let timer;
+    try {
+      await Promise.race([
+        boot.database.collection("_health").doc("ready").get(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Firestore readiness check timed out")), 3e3);
+        })
+      ]);
+      return res.json({ ok: true, firestore: "ok", ms: Date.now() - started, release: getErrorReporter().config.release });
+    } catch (error) {
+      captureServerError(error, { route: "/api/health/ready", status: 503 });
+      return res.status(503).json({ ok: false, firestore: "unreachable", ms: Date.now() - started });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
+  app2.post("/api/v1/client-errors", express.json({ limit: "16kb" }), clientErrorIntake());
+  app2.post(
+    "/api/v1/csp-reports",
+    express.json({ limit: "16kb", type: ["application/csp-report", "application/reports+json", "application/json"] }),
+    cspReportIntake()
+  );
   app2.post(
     "/api/v1/restore",
     requireAuth,
@@ -2705,14 +3925,59 @@ async function createApp(options = {}) {
         if (error instanceof RestoreConflict) {
           return res.status(409).json({ error: error.message });
         }
+        captureServerError(error, { route: "/api/v1/restore", status: 409, uid: req.user.uid });
         return res.status(409).json({ error: "Restore could not commit. Check database access, backup size and record conflicts." });
       }
     }
   );
   app2.use(express.json({ limit: "100kb" }));
+  mountLegalRoutes({
+    app: app2,
+    requireAuth,
+    limiter: perOwner(6e4, 30, "legal", "fail-closed"),
+    store: options.consentStore ?? createFirestoreConsentStore(boot.database)
+  });
+  const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
+  const shopResolver = createShopResolver({ store: staffStore });
+  const businessNameOf = options.businessNameOf ?? (async (ownerId) => {
+    const snap = await boot.database.doc(`users/${ownerId}`).get();
+    const name = snap.get("businessName");
+    return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : "Shonchoy shop";
+  });
+  const billingStore = options.billingStore ?? createFirestoreBillingStore(boot.database);
+  const billingGuard = createBillingGuard({ store: billingStore });
+  mountBillingRoutes({
+    app: app2,
+    requireAuth,
+    resolveShop: shopResolver.middleware,
+    limiter: perOwner(6e4, 30, "billing", "fail-closed"),
+    store: billingStore,
+    guard: billingGuard,
+    config: billingConfigFromEnv(env),
+    businessNameOf,
+    findOwner: options.findOwner ?? (async ({ email, ownerId }) => {
+      try {
+        const user = email ? await boot.adminAuth.getUserByEmail(email) : await boot.adminAuth.getUser(String(ownerId));
+        return { uid: user.uid, email: user.email ?? "" };
+      } catch (error) {
+        if (error.code === "auth/user-not-found") return null;
+        throw error;
+      }
+    })
+  });
+  mountStaffRoutes({
+    app: app2,
+    requireAuth,
+    limiter: perOwner(6e4, 30, "staff", "fail-closed"),
+    store: staffStore,
+    resolver: shopResolver,
+    businessNameOf
+  });
   mountLedgerRoutes({
     app: app2,
     requireAuth,
+    resolveShop: shopResolver.middleware,
+    writeGate: billingGuard.requireWritable,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {
@@ -2775,6 +4040,9 @@ ${cleanQuestion}`,
       }
     }
   );
+  app2.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Not found." });
+  });
   const serveSpa = options.serveSpa !== false;
   if (serveSpa) {
     if (env.NODE_ENV !== "production") {
@@ -2792,12 +4060,14 @@ ${cleanQuestion}`,
       });
     }
   }
+  app2.use(errorHandler());
   return app2;
 }
 
 // api/entry.ts
 dotenv.config({ path: path2.resolve(process.cwd(), ".env.local") });
 dotenv.config();
+installProcessHandlers();
 var app = await createApp({
   // On Vercel, static assets are served from public/** by the platform.
   // Keep SPA fallback off here so the function only owns /api/* rewrites.

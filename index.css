@@ -104,9 +104,28 @@
   line-height: 1.4;
 }
 
+/* Thermal receipts (components/invoices/ReceiptPrint.tsx): hidden on screen. */
+.receipt-print-root {
+  display: none;
+}
+
 @media print {
   @page {
     margin: 14mm;
+  }
+
+  /* Only the receipt takes space, so a roll printer feeds no blank paper. */
+  html.printing-receipt body > *:not(.receipt-print-root) {
+    display: none !important;
+  }
+
+  html.printing-receipt .receipt-print-root {
+    display: block !important;
+  }
+
+  html.printing-receipt .receipt-print-root,
+  html.printing-receipt .receipt-print-root * {
+    visibility: visible !important;
   }
 
   body {
