@@ -77,6 +77,8 @@ export interface Invoice {
   /** Set when a cashier made the sale (staff logins); absent for the owner's own sales. */
   soldByName?: string;
   soldByRole?: 'owner' | 'cashier';
+  /** Saved on this device while offline; not yet in the books (see services/saleOutbox.ts). */
+  pendingSync?: boolean;
 }
 
 export interface Payment {
