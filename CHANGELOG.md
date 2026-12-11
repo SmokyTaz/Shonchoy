@@ -5,6 +5,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 ## [Unreleased]
 
 ### Added
+- Final terms and privacy (fork): refunds, data after an account closes, limits of liability, and law and disputes added in Bangla and English; the draft notice is removed and `LEGAL_VERSION` is `2026-12-11`, so every owner accepts the final text once. Approved by the team, not reviewed by a lawyer. The launch decisions are recorded in the runbook, and [Fahad's handover](docs/FAHAD_HANDOVER.md) lists the hosted steps that are his. See [legal](docs/LEGAL.md).
 - Bangla owner guide (draft, fork): sign-in and consent, items, Quick Sale and invoices, dues, receipts and WhatsApp, cancelling, cashiers, working offline, day-end, backups, the subscription and safety, written for shop owners and cashiers. See [owner guide](docs/OWNER_GUIDE_BN.md).
 - Launch runbook for 1 January 2027 (draft, fork): dated plan from merge to launch day, every environment variable by name and environment, Firebase steps, a staging rehearsal table for consent, staff, offline sales, billing and receipts, the production deploy and CSP switch, and rollback. The staging smoke now also checks that billing needs sign-in. See [launch runbook](docs/LAUNCH_RUNBOOK.md).
 - Receipts (draft, fork): print a receipt on 58 mm or 80 mm roll printers or the full invoice on A4, with the paper remembered per device, and share a receipt on WhatsApp with the customer's chat opened when their number is on the invoice. Bangla and English. See [receipts](docs/RECEIPTS.md).

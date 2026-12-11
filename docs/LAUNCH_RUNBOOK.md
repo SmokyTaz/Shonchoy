@@ -23,14 +23,20 @@ It builds on the existing runbooks instead of repeating them:
 
 If a date slips, keep the order. The staging rehearsal is the step that must not be skipped.
 
-## 1. Decisions to make first
+## 1. Launch decisions
 
-1. **Trial length.** The Terms say 7 days, and the code follows them. [ROADMAP.md](ROADMAP.md) F2 suggested 14 days. Changing it means editing `TRIAL_DAYS` in `domain/billing.ts` and the Terms text together, then bumping `LEGAL_VERSION`.
-2. **Legal text.** The Terms and Privacy pages are marked as drafts until a lawyer approves them ([LEGAL.md](LEGAL.md)). Remove the draft marker only after that approval.
-3. **Where the merges land.** The work is on the SmokyTaz fork. Decide whether it goes to the upstream repository through pull requests there, or whether the fork becomes the deploy source. The Vercel project must build from the repository you choose.
-4. **Domain.** The production address (for example `app.shonchoy.com`) is needed for Firebase authorized domains, the uptime check and Sentry.
-5. **Operators.** Who records subscription payments. Each needs a Google sign-in; their Firebase uids go in `SHONCHOY_ADMIN_UIDS`.
-6. **Release and rollback owner.** One named person who can deploy and roll back on 1 January.
+Decided on 11 December 2026:
+
+| # | Decision | Answer |
+| --- | --- | --- |
+| 1 | Trial length | **7 days**, as the Terms say and the code enforces (`TRIAL_DAYS` in `domain/billing.ts`). |
+| 2 | Legal text | **Approved** on 11 December. Refunds, data after an account closes, limits of liability, and law and disputes were added, and the draft notice removed (`LEGAL_VERSION` `2026-12-11`). No lawyer has reviewed it; see [LEGAL.md](LEGAL.md). |
+| 3 | Which repository deploys | **Fahad's repository**, `FahadIbrahim93/Shonchoy`. The fork's launch work reaches it through fork PR #11. Fahad merges. |
+| 4 | Domain | **Fahad chooses.** Needed for Firebase authorized domains, the uptime check and Sentry. |
+| 5 | Operators | **Fahad chooses** who records subscription payments; their Firebase uids go in `SHONCHOY_ADMIN_UIDS`. |
+| 6 | Release and rollback owner | **Fahad.** |
+
+Every step that needs an account, a secret, a hosted setting or a deploy is Fahad's. [FAHAD_HANDOVER.md](FAHAD_HANDOVER.md) lists them in order.
 
 ## 2. Merge order
 
@@ -45,7 +51,11 @@ The fork PRs are stacked; each builds on the one before. Merge them in this orde
 | 5 | #7 | `feat/offline-sales` | Offline sales queue |
 | 6 | #8 | `feat/billing` | Trial and subscription enforcement |
 | 7 | #9 | `feat/receipts` | 58 mm, 80 mm, A4 and WhatsApp receipts |
-| 8 | this PR | `feat/launch-runbook` | This runbook |
+| 8 | #10 | `feat/launch-runbook` | This runbook |
+| 9 | #1 | `perf/indexed-ledger-lookups` | Faster sales and item creation |
+| 10 | #12 | `feat/final-terms` | Final terms and privacy, launch decisions, Fahad's handover |
+
+All of these are merged into the fork's `main`. Fork PR #11 carries the whole set, compared with the upstream `main` the fork started from, for Fahad to bring into his repository.
 
 Merging is a separate decision from deploying. After the last merge, record the commit SHA you will rehearse; the same SHA goes to production.
 
@@ -145,6 +155,8 @@ Follow [HOSTED_RELEASE.md](HOSTED_RELEASE.md) section C and [OPERATOR_GUIDE.md](
 - Never restore a backup into a live shop to undo a release.
 
 ## 9. Known limits at launch
+
+- The Terms and Privacy Policy were approved by the team, not reviewed by a lawyer.
 
 - Thermal receipts have been checked in the browser's print preview and the end-to-end tests, not on a physical printer. Check one on staging if you can.
 - When a shop is view-only, the server blocks new sales, payments and stock changes. Some edits that the app writes directly (customer contact details, shop profile, item names) are not blocked. See [BILLING.md](BILLING.md).
