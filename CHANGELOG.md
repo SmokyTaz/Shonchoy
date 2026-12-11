@@ -5,6 +5,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 ## [Unreleased]
 
 ### Added
+- Terms, privacy and consent (draft, fork): `/privacy` and `/terms` in Bangla and English; a consent screen before the shop opens; each acceptance recorded once by the server per document version. Text stays marked as a draft until legal approval. See [legal](docs/LEGAL.md).
 - Security hardening (draft, fork): in-memory first-line rate limit that also bounds fail-open routes during a limiter outage; CSP violation reports to `/api/v1/csp-reports`; platform-set client IP for per-IP limits; API region pinned to `bom1`; weekly grouped Dependabot updates. CSP stays report-only until hosted sign-in is checked.
 - Observability (draft, fork): server and browser error reporting with optional Sentry, request ids, readiness check and a scheduled uptime check. See [observability](docs/OBSERVABILITY.md).
 - Gate 5 Fahad-only copy-paste checklist ([GATE5_FAHAD_CHECKLIST.md](docs/GATE5_FAHAD_CHECKLIST.md)); tip-lag redeploy recipe on checklist (Preview `dbc71e3`, no `--prod`); `smoke:staging` accepts `STAGING_VERCEL_SHARE` for share-link sessions. C0 still green on deploy `c7cda17` / `dpl_44giZSih…`; **not** a Gate 5 pass.
