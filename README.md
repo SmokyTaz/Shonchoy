@@ -18,6 +18,7 @@ First pilot: **one owner, one shop, one shared stock pool**. The concurrent sale
 | --- | --- |
 | Set up a test shop or run a checkout and close the day | [Operator guide](docs/OPERATOR_GUIDE.md) |
 | Give shop owners and cashiers a Bangla how-to | [Owner guide (Bangla)](docs/OWNER_GUIDE_BN.md) |
+| See the hosted steps that are Fahad's | [Fahad's handover](docs/FAHAD_HANDOVER.md) |
 | Install, develop, or reproduce CI locally | [Development](docs/DEVELOPMENT.md) |
 | Follow the path to sellable-ready for the 1 Jan 2027 launch | [Roadmap](docs/ROADMAP.md) |
 | Raise every audit dimension to ≥ 9/10 before selling | [Scorecard plan](docs/SCORECARD_TO_NINE.md) |

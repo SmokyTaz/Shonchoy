@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import { LEGAL_VERSION, initialLegalLocale, isLegalLocale } from '../domain/legal.ts';
+import { LEGAL_TEXT_IS_DRAFT, LEGAL_VERSION, initialLegalLocale, isLegalLocale } from '../domain/legal.ts';
 import { createMemoryConsentStore, mountLegalRoutes } from '../server/legal.ts';
 import { createErrorReporter, resolveObservabilityConfig, setErrorReporter } from '../server/observability.ts';
 import { createConsentClient, consentCacheKey, gateStateAfterCheck } from '../services/legalConsent.ts';
@@ -173,6 +173,23 @@ test('legal text exists in both languages with matching structure and the agreed
     assert.ok(privacy.includes(fact), fact);
   }
   assert.equal(consentSummary('en').length, consentSummary('bn').length);
+});
+
+test('final legal text leaves no section open and covers refunds, retention, liability and law', () => {
+  if (LEGAL_TEXT_IS_DRAFT) return;
+  assert.doesNotMatch(LEGAL_VERSION, /draft/, 'a final version must not be named as a draft');
+  for (const locale of ['en', 'bn']) {
+    const text = JSON.stringify([privacyPolicy(locale), termsOfService(locale)]);
+    assert.doesNotMatch(text, /final terms|final policy|চূড়ান্ত শর্তাবলীতে|চূড়ান্ত নীতিতে/, `${locale}: no placeholder left`);
+  }
+  const terms = JSON.stringify(termsOfService('en'));
+  assert.match(terms, /not refunded once a month or year has started/);
+  assert.match(terms, /within 7 days with the TrxID/);
+  assert.match(terms, /limited to the subscription fees you paid in the 12 months/);
+  assert.match(terms, /laws of Bangladesh/);
+  assert.match(terms, /courts of Dhaka/);
+  assert.match(JSON.stringify(privacyPolicy('en')), /Within 30 days of your request we delete/);
+  assert.match(JSON.stringify(termsOfService('bn')), /বাংলাদেশের আইন/);
 });
 
 test('legal pages pick their language from ?lang, then the saved choice, then Bangla', () => {

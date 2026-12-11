@@ -24,7 +24,7 @@ const taka = (amount: number, locale: LegalLocale) =>
   locale === 'bn' ? `৳${bnDigits(amount.toLocaleString('en-US'))}` : `৳${amount.toLocaleString('en-US')}`;
 
 /**
- * Draft text for legal review. The English and Bangla versions say the same
+ * The published legal text. The English and Bangla versions say the same
  * thing; when one changes, change the other and bump LEGAL_VERSION in
  * domain/legal.ts so owners are asked to accept again.
  */
@@ -75,7 +75,8 @@ export function privacyPolicy(locale: LegalLocale): LegalDocument {
         {
           heading: 'তথ্য ডাউনলোড ও মুছে ফেলা',
           paragraphs: [
-            'অ্যাকাউন্ট পাতা থেকে আপনি যেকোনো সময় পুরো হিসাবের ব্যাকআপ ডাউনলোড করতে পারেন। অ্যাকাউন্ট বন্ধ বা তথ্য মুছতে চাইলে নিচের ঠিকানায় যোগাযোগ করুন। অ্যাকাউন্ট বন্ধের পর কত দিন তথ্য রাখা হবে, তা চূড়ান্ত নীতিতে লেখা হবে।',
+            'অ্যাকাউন্ট পাতা থেকে আপনি যেকোনো সময় পুরো হিসাবের ব্যাকআপ ডাউনলোড করতে পারেন। অ্যাকাউন্ট বন্ধ বা তথ্য মুছতে চাইলে নিচের ঠিকানায় যোগাযোগ করুন। শুধু-দেখা অবস্থায় থাকা অ্যাকাউন্টের তথ্য মুছে ফেলা হয় না।',
+            'অনুরোধ পাওয়ার ৩০ দিনের মধ্যে আমরা দোকানের হিসাব, কাস্টমার, পণ্য ও কর্মীর তথ্য মুছে ফেলি। কোনো ব্যাকআপ কপিতে থাকলে তা আরও ৩০ দিনের মধ্যে মুছে যায়। আপনি কোন শর্তাবলী কবে মেনে নিয়েছেন এবং সাবস্ক্রিপশন পেমেন্টের রেকর্ড আইন যতদিন রাখতে বলে ততদিন রাখা হয়। আপনার নিজের ফোন বা কম্পিউটারে থাকা কপি সাইন আউট করলে মুছে যায়।',
           ],
         },
         {
@@ -138,7 +139,8 @@ export function privacyPolicy(locale: LegalLocale): LegalDocument {
       {
         heading: 'Download and deletion',
         paragraphs: [
-          'You can download a full backup of your books from the Account page at any time. To close your account or delete your data, contact us below. How long data is kept after an account closes will be set out in the final policy.',
+          'You can download a full backup of your books from the Account page at any time. To close your account or delete your data, contact us below. An account that is view-only is not deleted.',
+          'Within 30 days of your request we delete the shop’s books, customers, items and staff details. Any copy in a backup is removed within a further 30 days. We keep the record of which terms you accepted and when, and your subscription payment records, for as long as the law requires. The copy on your own phone or computer is removed when you sign out.',
         ],
       },
       {
@@ -198,13 +200,23 @@ export function termsOfService(locale: LegalLocale): LegalDocument {
         {
           heading: 'রিফান্ড',
           paragraphs: [
-            'রিফান্ডের নিয়ম চূড়ান্ত শর্তাবলীতে লেখা হবে। ততদিন রিফান্ডের প্রশ্নে সাপোর্টে যোগাযোগ করুন।',
+            'মাস বা বছরের মেয়াদ শুরু হয়ে গেলে সাবস্ক্রিপশনের টাকা ফেরত দেওয়া হয় না, তবে যে মেয়াদের টাকা দিয়েছেন তার শেষ পর্যন্ত পুরো সুবিধা পাবেন।',
+            'ভুল করে দুইবার বা বেশি টাকা পাঠালে, বা অন্য দোকানের জন্য পাঠালে, ৭ দিনের মধ্যে TrxID সহ আমাদের জানান। অতিরিক্ত টাকা একই বিকাশ বা নগদ নম্বরে ফেরত দেওয়া হবে।',
+            'আমরা সঞ্চয় চালানো বন্ধ করে দিলে বাৎসরিক পেমেন্টের বাকি থাকা পুরো মাসগুলোর টাকা ফেরত দেওয়া হবে।',
           ],
         },
         {
           heading: 'দায়সীমা',
           paragraphs: [
-            'সঞ্চয় একটি ব্যবসায়িক টুল; এটি কর, আইনি বা হিসাবরক্ষণ পরামর্শ দেয় না। নিয়মিত ব্যাকআপ ডাউনলোড করে রাখুন। দায়ের সীমা, প্রযোজ্য আইন ও বিরোধ নিষ্পত্তির নিয়ম চূড়ান্ত শর্তাবলীতে লেখা হবে।',
+            'সঞ্চয় একটি ব্যবসায়িক টুল; এটি কর, আইনি বা হিসাবরক্ষণ পরামর্শ দেয় না। নিয়মিত হিসাব মিলিয়ে দেখুন এবং ব্যাকআপ ডাউনলোড করে রাখুন।',
+            'সঞ্চয় সবসময় চালু ও নির্ভুল রাখতে আমরা চেষ্টা করি, তবে সেবাটি যেমন আছে তেমনই দেওয়া হয়; কখনো বিঘ্ন বা ভুল হবে না, এমন নিশ্চয়তা আমরা দিতে পারি না।',
+            'আইন যতটা অনুমতি দেয় ততটা পর্যন্ত, লাভ, বিক্রি বা ব্যবসা হারানোর মতো পরোক্ষ ক্ষতির জন্য Hope Theory Labs দায়ী নয়, এবং কোনো দাবিতে আমাদের মোট দায় দাবির আগের ১২ মাসে আপনার দেওয়া সাবস্ক্রিপশন ফি-এর বেশি হবে না। আইন যে দায় সীমিত করতে দেয় না, এই শর্তাবলী তা সীমিত করে না।',
+          ],
+        },
+        {
+          heading: 'প্রযোজ্য আইন ও বিরোধ',
+          paragraphs: [
+            'এই শর্তাবলী বাংলাদেশের আইন অনুযায়ী পরিচালিত হবে। কোনো অভিযোগ থাকলে প্রথমে সাপোর্টে জানান; আমরা ৩০ দিনের মধ্যে আপনার সাথে মিটিয়ে নেওয়ার চেষ্টা করব। তা না হলে ঢাকার আদালতে বিরোধের নিষ্পত্তি হবে।',
           ],
         },
         {
@@ -260,13 +272,23 @@ export function termsOfService(locale: LegalLocale): LegalDocument {
       {
         heading: 'Refunds',
         paragraphs: [
-          'Refund rules will be set out in the final terms. Until then, contact support about any refund question.',
+          'Subscription fees are not refunded once a month or year has started, but you keep full access until the end of the period you paid for.',
+          'If you pay twice, pay too much, or pay for a shop that is not yours, tell us within 7 days with the TrxID and we will return the extra money to the same bKash or Nagad number.',
+          'If we stop providing Shonchoy, we will refund the unused full months of any yearly payment.',
         ],
       },
       {
         heading: 'Limits',
         paragraphs: [
-          'Shonchoy is a business tool; it does not give tax, legal or accounting advice. Download backups regularly. Limits of liability, governing law and how disputes are settled will be set out in the final terms.',
+          'Shonchoy is a business tool; it does not give tax, legal or accounting advice. Check your books and download backups regularly.',
+          'We work to keep Shonchoy available and accurate, but we provide it as it is and cannot promise that it will never be interrupted or contain errors.',
+          'As far as the law allows, Hope Theory Labs is not liable for indirect losses such as lost profit, lost sales or lost business, and our total liability for any claim is limited to the subscription fees you paid in the 12 months before the claim. Nothing in these terms limits liability that the law does not allow us to limit.',
+        ],
+      },
+      {
+        heading: 'Law and disputes',
+        paragraphs: [
+          'These terms are governed by the laws of Bangladesh. If you have a complaint, contact support first; we will try to settle it with you within 30 days. If we cannot, the dispute will be settled in the courts of Dhaka.',
         ],
       },
       {
