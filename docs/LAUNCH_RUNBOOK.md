@@ -129,6 +129,7 @@ Record the SHA, URL, date and the result of each row in [PILOT_READINESS.md](PIL
 
 ## 7. Launch day (1 January)
 
+- Send each new shop the [Bangla owner guide](OWNER_GUIDE_BN.md).
 - Keep the release owner reachable all day.
 - Check Sentry and the uptime issues every few hours.
 - Record each subscription payment the same day it arrives ([BILLING.md](BILLING.md)); a shop that paid should never hit view-only.
