@@ -12,6 +12,7 @@ import {
   normalizeTransactionId,
   paymentTransactionKey,
 } from '../../domain/ledgerKeys.ts';
+import { customerKeys } from '../../domain/customerKeys.ts';
 import { resolveInvoiceCustomer } from '../../services/customerMatch.ts';
 import type {
   Customer,
@@ -38,6 +39,7 @@ import {
   writeAudit,
   writeMovement,
 } from './txHelpers.ts';
+import { candidateCustomers, isIndexed, ledgerIndexRef } from './ledgerIndex.ts';
 import type { SaleInput, SaleResult } from './types.ts';
 
 export async function createSale(
@@ -144,31 +146,32 @@ export async function createSale(
       });
     }
 
-    const customersSnap = await tx.get(
-      db.collection('customers').where('ownerId', '==', uid)
-    );
-    const customers = customersSnap.docs
-      .filter((docSnap) => docSnap.data().archived !== true)
-      .map((docSnap) => customerFromSnap(docSnap.id, docSnap.data()));
+    const indexed = isIndexed(await tx.get(ledgerIndexRef(db, uid)));
+    const matchInput = {
+      customerId: input.customerId,
+      name: cleanName,
+      phone: (input.customerPhone || '').trim(),
+      email: (input.customerEmail || '').trim(),
+    };
+    let customers: Customer[];
+    if (indexed) {
+      customers = await candidateCustomers(tx, db, uid, matchInput);
+    } else {
+      // Not backfilled yet: read the whole book, as before the index existed.
+      const customersSnap = await tx.get(
+        db.collection('customers').where('ownerId', '==', uid)
+      );
+      customers = customersSnap.docs
+        .filter((docSnap) => docSnap.data().archived !== true)
+        .map((docSnap) => customerFromSnap(docSnap.id, docSnap.data()));
+    }
 
     let matchedCustomer: Customer | undefined;
     try {
-      matchedCustomer = resolveInvoiceCustomer(customers, {
-        customerId: input.customerId,
-        name: cleanName,
-        phone: (input.customerPhone || '').trim(),
-        email: (input.customerEmail || '').trim(),
-      });
+      matchedCustomer = resolveInvoiceCustomer(customers, matchInput);
     } catch (error) {
       remapCustomerError(error);
     }
-
-    const invoicesSnap = await tx.get(
-      db.collection('invoices').where('ownerId', '==', uid)
-    );
-    const storedSequence = maxInvoiceSequence(
-      invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ''))
-    );
 
     const cleanPhone = (input.customerPhone || '').trim().slice(0, 40);
     const cleanEmail = (input.customerEmail || '').trim().toLowerCase().slice(0, 254);
@@ -205,14 +208,39 @@ export async function createSale(
     const counterValue = counterSnap.exists
       ? safeInt(Number(counterSnap.data()?.value), 0, INVOICE_SEQUENCE_MAX)
       : 0;
-    let sequence = counterValue > 0 ? counterValue + 1 : storedSequence + 1;
-    const numberTaken = (n: number) =>
-      invoicesSnap.docs.some(
-        (d) => d.data().invoiceNumber === `${prefix}-${INVOICE_SEQUENCE_BASE + n}`
+    // The counter normally names the next number, so a sale reads one invoice
+    // number instead of the whole invoice history. The history is read only
+    // when the counter is missing or points at a number already used.
+    let history: string[] | null = null;
+    const loadHistory = async (): Promise<string[]> => {
+      if (!history) {
+        const invoicesSnap = await tx.get(
+          db.collection('invoices').where('ownerId', '==', uid)
+        );
+        history = invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ''));
+      }
+      return history;
+    };
+    const numberTaken = async (n: number): Promise<boolean> => {
+      const candidate = `${prefix}-${INVOICE_SEQUENCE_BASE + n}`;
+      if (history) return history.includes(candidate);
+      const hit = await tx.get(
+        db
+          .collection('invoices')
+          .where('ownerId', '==', uid)
+          .where('invoiceNumber', '==', candidate)
+          .limit(1)
       );
-    if (numberTaken(sequence)) {
+      return !hit.empty;
+    };
+    let sequence =
+      counterValue > 0
+        ? counterValue + 1
+        : maxInvoiceSequence(await loadHistory()) + 1;
+    if (await numberTaken(sequence)) {
+      const storedSequence = maxInvoiceSequence(await loadHistory());
       sequence = Math.max(sequence, storedSequence) + 1;
-      if (numberTaken(sequence)) {
+      if (await numberTaken(sequence)) {
         throw new LedgerError(
           'shonchoy/invalid-request',
           'Could not allocate a free invoice number. Please try again.',
@@ -316,6 +344,11 @@ export async function createSale(
         tx.update(db.collection('customers').doc(matchedCustomer.id), {
           phone: resolvedPhone,
           email: resolvedEmail,
+          ...customerKeys({
+            name: matchedCustomer.name,
+            phone: resolvedPhone,
+            email: resolvedEmail,
+          }),
           currentAddress: resolvedAddress,
           addressHistory: nextHistory.slice(-50),
           updatedAt: FieldValue.serverTimestamp(),
@@ -337,6 +370,7 @@ export async function createSale(
         name: cleanName,
         phone: cleanPhone,
         email: cleanEmail,
+        ...customerKeys({ name: cleanName, phone: cleanPhone, email: cleanEmail }),
         currentAddress: cleanAddress,
         addressHistory: history,
         createdAt: FieldValue.serverTimestamp(),
