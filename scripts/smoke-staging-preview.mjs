@@ -214,8 +214,11 @@ try {
   });
   assert.equal(deniedLedger.status, 401, 'unauthenticated ledger sale must be 401');
 
+  const deniedBilling = await fetchPath('/api/v1/billing');
+  assert.equal(deniedBilling.status, 401, 'unauthenticated billing must be 401');
+
   console.log(
-    `Staging preview smoke passed for ${baseUrl}: /api/health, SPA routes, security headers, restore 401, ledger 401.`
+    `Staging preview smoke passed for ${baseUrl}: /api/health, SPA routes, security headers, restore 401, ledger 401, billing 401.`
   );
   console.log(
     'Not covered: Google sign-in, owner switch, Quick Sale, restore, server-down (see docs/GATE5_CHECKLIST.md).'
