@@ -38,3 +38,11 @@ This is a repository behavior summary, not a hosted security attestation. The [r
 - Firestore rules let an active cashier read the owner's profile, items, customers, invoices, payments and credit notes, and nothing else. Removing a cashier turns this off on the next read. See [staff](docs/STAFF.md).
 
 Use the [hosted release runbook](docs/HOSTED_RELEASE.md) to verify staging identities, database targeting, enabled scopes, exact release artifacts and rollback. Report suspected exposures privately; do not publish data or reproduction material in an open issue.
+
+## Offline sales
+
+- The service worker (`public/sw.js`) never answers `/api/*`, `/__/auth/*` or other origins, so authentication and every ledger write go to the network. It stores only the app's own files.
+- Sales made offline are kept in localStorage per account (`shonchoy_outbox_v1_<uid>`) and sent through the normal authenticated `POST /api/v1/ledger/sales`, so every server check (staff membership, stock, price via `expectedTotal`, rate limits) applies when they arrive. The `requestId` makes a resend idempotent.
+- Stored entries are validated on read; a damaged or altered entry is ignored, not sent. The queue is capped at 200 per account.
+- Firestore's IndexedDB copy is enabled only in hosted builds and cleared on sign-out. Unsent sales stay on the device after sign-out (so they are not lost) and the person is warned first; they are readable by anyone with access to that browser profile, the same as the open app.
+

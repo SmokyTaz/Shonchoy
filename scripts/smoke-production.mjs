@@ -98,9 +98,17 @@ try {
     const page = await fetch('http://127.0.0.1:' + port + route);
     assert.equal(page.status, 200);
   }
+  // Offline start-up: the worker and manifest must be real files, not the SPA page.
+  const worker = await fetch('http://127.0.0.1:' + port + '/sw.js');
+  assert.equal(worker.status, 200);
+  assert.match(worker.headers.get('content-type') ?? '', /javascript/);
+  assert.match(await worker.text(), /shonchoy-shell-v1/);
+  const manifest = await fetch('http://127.0.0.1:' + port + '/manifest.webmanifest');
+  assert.equal(manifest.status, 200);
+  assert.equal((await manifest.json()).start_url, '/');
 
   console.log(
-    'Production home, deep link, /api/health, API 404, client error intake, security headers, restore, ledger, consent and staff auth, and legal pages passed.'
+    'Production home, deep link, /api/health, API 404, client error intake, security headers, restore, ledger, consent and staff auth, legal pages, and the offline worker and manifest passed.'
   );
 } finally {
   child.kill();

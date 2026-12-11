@@ -2147,7 +2147,7 @@ function outcomeForStatus(status, replayed = false) {
 }
 
 // domain/legal.ts
-var LEGAL_VERSION = "2026-12-11-draft";
+var LEGAL_VERSION = "2026-12-11-draft-2";
 function isLegalLocale(value) {
   return value === "en" || value === "bn";
 }

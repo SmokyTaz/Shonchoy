@@ -69,6 +69,11 @@ import { ConsentGate } from './components/legal/ConsentGate';
 import { StaffGate } from './components/staff/StaffGate';
 import { StaffPanel } from './components/staff/StaffPanel';
 import { CashierAccount } from './components/staff/CashierAccount';
+import { SyncBadge } from './components/offline/SyncBadge';
+import { useSaleOutbox } from './components/offline/useSaleOutbox';
+import { heldQuantities, outboxSaleFrom, shouldQueueOffline } from './services/saleOutbox';
+import { ledgerApi } from './services/ledgerApi';
+import { serverLedgerEnabled } from './services/ledgerMode';
 import { staffPermissions, type StaffClient, type StaffSession } from './services/staffApi';
 import { OverviewView } from './components/OverviewView';
 import { QuickSaleDialog } from './components/QuickSaleDialog';
@@ -219,6 +224,28 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState('');
   const [bannerNotice, setBannerNotice] = useState('');
+  const saleOutbox = useSaleOutbox(
+    user.uid,
+    (body, sale) => ledgerApi.createSaleInShop(body, sale, user.uid),
+    (count) =>
+      setBannerNotice(
+        locale === 'bn'
+          ? `অফলাইনে করা ${count}টি বিক্রি খাতায় পাঠানো হয়েছে।`
+          : count === 1
+            ? 'The sale made offline is now in your books.'
+            : `${count} sales made offline are now in your books.`
+      )
+  );
+  // Stock still on the shelf once this device's unsent sales are counted.
+  const saleItems = useMemo(() => {
+    const held = heldQuantities(saleOutbox.entries, shopId);
+    if (!held.size) return items;
+    return items.map((item) =>
+      held.has(item.id)
+        ? { ...item, quantity: Math.max(0, item.quantity - (held.get(item.id) ?? 0)) }
+        : item
+    );
+  }, [items, saleOutbox.entries, shopId]);
 
   // Modal states
   const [showCreateInvoice, setShowCreateInvoice] = useState(false);
@@ -311,6 +338,17 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
   const workspaceEnabled = isOwner && isWorkspaceScreensEnabled(profile);
 
   const handleSignOut = async () => {
+    const unsent = saleOutbox.entries.length;
+    if (
+      unsent &&
+      !window.confirm(
+        locale === 'bn'
+          ? `${unsent}টি বিক্রি এখনো এই ডিভাইস থেকে পাঠানো হয়নি। এই অ্যাকাউন্টে আবার সাইন ইন করলে পাঠানো হবে। তবুও সাইন আউট করবেন?`
+          : `${unsent} sale${unsent === 1 ? ' has' : 's have'} not been sent from this device yet. They will be sent the next time this account signs in here. Sign out anyway?`
+      )
+    ) {
+      return;
+    }
     try {
       await signOutWorkspace();
     } catch (err) {
@@ -352,17 +390,45 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
     requestId?: string;
     expectedTotal?: number;
   }): Promise<Invoice> => {
-    return createInvoiceAtomic(
-      shopId,
-      {
-        items,
-        customers,
-        invoices,
-        payments,
-        invoicePrefix: profile?.invoicePrefix,
-      },
-      payload
-    );
+    // One requestId for every attempt, online or queued, so the server records
+    // this sale once however many times it is sent.
+    const sale = { ...payload, requestId: payload.requestId?.trim() || crypto.randomUUID() };
+    try {
+      return await createInvoiceAtomic(
+        shopId,
+        {
+          items,
+          customers,
+          invoices,
+          payments,
+          invoicePrefix: profile?.invoicePrefix,
+        },
+        sale
+      );
+    } catch (err) {
+      if (!serverLedgerEnabled() || !shouldQueueOffline(err)) throw err;
+      const entry = saleOutbox.outbox.add(outboxSaleFrom(shopId, sale));
+      setBannerNotice(
+        locale === 'bn'
+          ? 'সংযোগ নেই, তাই বিক্রিটি এই ডিভাইসে রাখা হয়েছে। ইন্টারনেট ফিরলে নিজে থেকে খাতায় যাবে।'
+          : 'No connection, so the sale is saved on this device. It goes into your books by itself when the internet is back.'
+      );
+      return {
+        id: `pending-${entry.id}`,
+        invoiceNumber: '',
+        customerId: sale.customerId,
+        customerName: sale.customerName,
+        items: sale.items,
+        subtotal: entry.summary.total,
+        vatRate: 0,
+        vat: 0,
+        total: entry.summary.total,
+        paid: sale.paid,
+        paymentMethod: sale.paymentMethod,
+        createdAt: entry.savedAt,
+        pendingSync: true,
+      };
+    }
   };
 
   const handleUpdateProfile = async (
@@ -664,7 +730,18 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
           </div>
 
 
-          <div className="flex items-center shrink-0">{primaryAction()}</div>
+          <div className="flex items-center gap-2 shrink-0">
+            <SyncBadge
+              locale={locale}
+              online={saleOutbox.online}
+              entries={saleOutbox.entries}
+              busy={saleOutbox.busy}
+              onSendNow={() => void saleOutbox.sendNow()}
+              onRetry={saleOutbox.retry}
+              onDiscard={saleOutbox.discard}
+            />
+            {primaryAction()}
+          </div>
         </header>
 
         <main className="flex-1 p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
@@ -863,7 +940,7 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
       {showQuickSale && (
         <QuickSaleDialog
           locale={locale}
-          items={items}
+          items={saleItems}
           customers={customers}
           // The server owns VAT for sales and stores 0 at launch (see
           // createSale in server/ledger/adminStore.ts); charging profile VAT
@@ -873,20 +950,20 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
           onClose={() => setShowQuickSale(false)}
           onDetailed={() => { setShowQuickSale(false); setShowCreateInvoice(true); }}
           onSubmit={handleCreateInvoice}
-          onSaved={(invoice) => { setShowQuickSale(false); setSelectedInvoice(invoice); }}
+          onSaved={(invoice) => { setShowQuickSale(false); if (!invoice.pendingSync) setSelectedInvoice(invoice); }}
         />
       )}
 
       {showCreateInvoice && (
         <CreateInvoiceModal
           locale={locale}
-          items={items}
+          items={saleItems}
           customers={customers}
           defaultVatRate={profile?.defaultVatRate}
           taxLabel={profile?.taxLabel}
           onClose={() => setShowCreateInvoice(false)}
           onSubmit={handleCreateInvoice}
-          onCreatedAndOpen={(inv) => setSelectedInvoice(inv)}
+          onCreatedAndOpen={(inv) => { if (!inv.pendingSync) setSelectedInvoice(inv); }}
         />
       )}
 

@@ -5,7 +5,7 @@
  * to accept again before they can keep working. Use only letters, digits and
  * dashes, because it is also a Firestore document id.
  */
-export const LEGAL_VERSION = '2026-12-11-draft';
+export const LEGAL_VERSION = '2026-12-11-draft-2';
 
 /** True while the published text is still a draft awaiting legal approval. */
 export const LEGAL_TEXT_IS_DRAFT = true;

@@ -31,10 +31,10 @@ export default defineConfig(({ mode }) => {
   return {
     define: { ...define, __SHONCHOY_RELEASE__: JSON.stringify(release) },
     build: {
-      // Explicit budget: vendor splits keep every chunk under this except the
-      // Firestore SDK (509 kB raw / ~129 kB gzip), which ships as one module
-      // and cannot be split further without deferring Firestore altogether.
-      chunkSizeWarningLimit: 550,
+      // Explicit budget: vendor splits keep every app chunk under 550 kB
+      // (scripts/check-bundle-budget.mjs). The Firestore SDK ships as one
+      // module; with its offline cache it is ~605 kB raw / ~154 kB gzip.
+      chunkSizeWarningLimit: 640,
       rollupOptions: {
         output: {
           manualChunks(id) {

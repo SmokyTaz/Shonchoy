@@ -29,7 +29,7 @@ npm ci
 npm run verify
 ```
 
-This runs strict TypeScript, `eslint .` over the app, server, scripts and `firestore.rules`, the unit suite with enforced coverage floors (52 lines / 79 branches / 58 functions), the Vite build, a 550 kB per-JS-chunk bundle budget, the generated Vercel API bundle plus a drift check on `api/index.js`, and a local **Express** smoke. The smoke checks home, a fresh app-route request and an unauthenticated restore rejection. It does not sign in or connect to a live ledger. `npm run preview` is only Vite static output; it cannot verify server endpoints.
+This runs strict TypeScript, `eslint .` over the app, server, scripts and `firestore.rules`, the unit suite with enforced coverage floors (52 lines / 79 branches / 58 functions), the Vite build, a bundle budget (550 kB per app chunk; 640 kB for the single Firestore SDK chunk, which carries the offline cache), the generated Vercel API bundle plus a drift check on `api/index.js`, and a local **Express** smoke. The smoke checks home, a fresh app-route request and an unauthenticated restore rejection. It does not sign in or connect to a live ledger. `npm run preview` is only Vite static output; it cannot verify server endpoints.
 
 The scripts are named by target, which is easy to misread: `npm run lint` is the `tsc --noEmit` check and `npm run lint:ts` runs ESLint. CI additionally scans the full git history with pinned gitleaks and runs the Firestore and Auth emulator suites; those are not part of `npm run verify`.
 

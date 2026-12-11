@@ -62,13 +62,14 @@ export function privacyPolicy(locale: LegalLocale): LegalDocument {
           heading: 'তথ্য কোথায় থাকে এবং কারা প্রক্রিয়া করে',
           paragraphs: [
             'হিসাবের তথ্য ও সাইন-ইন Google Firebase-এ থাকে; পরিকল্পনা অনুযায়ী ডেটাবেস ভারতের মুম্বাইয়ে Google-এর ডেটা সেন্টারে থাকবে। অ্যাপ ও সার্ভার চলে Vercel-এ। ত্রুটির রিপোর্ট চালু থাকলে তা Sentry-তে যায়, সেখানেও ইমেইল ও ফোন নম্বর মুছে পাঠানো হয়।',
+            'অফলাইনে কাজ চালাতে আপনার ফোন বা কম্পিউটারের ব্রাউজারে দোকানের তথ্যের একটি কপি রাখা হয়, আর সংযোগ ছাড়া করা বিক্রি পাঠানো পর্যন্ত সেখানে থাকে। সাইন আউট করলে তথ্যের কপি মুছে যায়; না পাঠানো বিক্রি থেকে যায়, যাতে হারিয়ে না যায়।',
             'এই প্রতিষ্ঠানগুলো শুধু সঞ্চয় চালানোর জন্য তথ্য প্রক্রিয়া করে। আইনে বাধ্য হলে ছাড়া আমরা অন্য কাউকে তথ্য দিই না।',
           ],
         },
         {
           heading: 'নিরাপত্তা',
           paragraphs: [
-            'প্রতিটি দোকানের তথ্য আলাদা রাখা হয়, আর শুধু সেই দোকানের মালিক তা দেখতে পারেন। টাকার প্রতিটি হিসাব সার্ভারে যাচাই করে লেখা হয়। সব সংযোগ এনক্রিপ্ট করা।',
+            'প্রতিটি দোকানের তথ্য আলাদা রাখা হয়, আর শুধু সেই দোকানের মালিক ও মালিকের আমন্ত্রণ করা ক্যাশিয়ার তা দেখতে পারেন। টাকার প্রতিটি হিসাব সার্ভারে যাচাই করে লেখা হয়। সব সংযোগ এনক্রিপ্ট করা।',
           ],
         },
         {
@@ -124,13 +125,14 @@ export function privacyPolicy(locale: LegalLocale): LegalDocument {
         heading: 'Where it is kept and who processes it',
         paragraphs: [
           'Ledger data and sign-in are on Google Firebase; the database is planned to be in Google’s data centres in Mumbai, India. The app and server run on Vercel. When error tracking is turned on, error reports go to Sentry, also with emails and phone numbers removed.',
+          'So the shop keeps working without a connection, a copy of the shop’s data is kept in the browser on your phone or computer, and sales made offline stay there until they are sent. Signing out removes the copy of the data; unsent sales stay so they are not lost.',
           'These companies process data only to run Shonchoy. We do not give data to anyone else unless the law requires it.',
         ],
       },
       {
         heading: 'Security',
         paragraphs: [
-          'Each shop’s records are kept separate and only that shop’s owner can see them. Every money record is checked and written by the server. All connections are encrypted.',
+          'Each shop’s records are kept separate and only that shop’s owner and the cashiers the owner invites can see them. Every money record is checked and written by the server. All connections are encrypted.',
         ],
       },
       {
