@@ -43,6 +43,12 @@ export type LedgerRouterDeps = {
    * Without one, every caller acts on their own shop as its owner.
    */
   resolveShop?: RequestHandler;
+  /**
+   * Runs before every ledger write (server/billing.ts): once a shop's trial or
+   * paid period and grace have ended, the books are read-only. Reports never
+   * pass it, so a shop can always see and download its own records.
+   */
+  writeGate?: RequestHandler;
 };
 
 const ownShop: RequestHandler = (req, _res, next) => {
@@ -174,10 +180,15 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
     requireRole(...roles),
     limiter,
   ];
+  const writeGate = deps.writeGate ? [deps.writeGate] : [];
+  const writing = (limiter: RequestHandler, roles: StaffRole[] = OWNER) => [
+    ...gate(limiter, roles),
+    ...writeGate,
+  ];
 
   app.post(
     '/api/v1/ledger/sales',
-    ...gate(limiters.sale, ANY_STAFF),
+    ...writing(limiters.sale, ANY_STAFF),
     wrap(
       '/api/v1/ledger/sales',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
@@ -190,7 +201,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/payments',
-    ...gate(limiters.payment, ANY_STAFF),
+    ...writing(limiters.payment, ANY_STAFF),
     wrap(
       '/api/v1/ledger/payments',
       (req) => (req.body as { transactionId?: string } | undefined)?.transactionId,
@@ -203,7 +214,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/invoices/:id/cancel',
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       '/api/v1/ledger/invoices/:id/cancel',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
@@ -217,7 +228,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/stock-adjustments',
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       '/api/v1/ledger/stock-adjustments',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
@@ -230,7 +241,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/items',
-    ...gate(limiters.itemCreate),
+    ...writing(limiters.itemCreate),
     wrap(
       '/api/v1/ledger/items',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
@@ -243,7 +254,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/items/:id/archive',
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       '/api/v1/ledger/items/:id/archive',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
@@ -259,7 +270,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
 
   app.post(
     '/api/v1/ledger/customers/:id/archive',
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       '/api/v1/ledger/customers/:id/archive',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,

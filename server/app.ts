@@ -31,6 +31,13 @@ import {
 import { createAdminLedgerStore } from './ledger/adminStore.ts';
 import { createLedgerLogger } from './ledger/log.ts';
 import { createFirestoreConsentStore, mountLegalRoutes, type ConsentStore } from './legal.ts';
+import {
+  billingConfigFromEnv,
+  createBillingGuard,
+  createFirestoreBillingStore,
+  mountBillingRoutes,
+  type BillingStore,
+} from './billing.ts';
 import { mountLedgerRoutes } from './ledger/routes.ts';
 import {
   createFirestoreStaffStore,
@@ -70,6 +77,9 @@ export type CreateAppOptions = {
   staffStore?: StaffStore;
   /** Override how a shop's display name is looked up for invites (tests). */
   businessNameOf?: (ownerId: string) => Promise<string>;
+  billingStore?: BillingStore;
+  /** Owner lookup for the operator's billing tools; Firebase Auth when absent. */
+  findOwner?: (query: { email?: string; ownerId?: string }) => Promise<{ uid: string; email: string } | null>;
 };
 
 function sanitizeText(value: unknown, maxLen = 200): string {
@@ -352,6 +362,32 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       const name = snap.get('businessName');
       return typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : 'Shonchoy shop';
     });
+  const billingStore = options.billingStore ?? createFirestoreBillingStore(boot.database);
+  const billingGuard = createBillingGuard({ store: billingStore });
+  mountBillingRoutes({
+    app,
+    requireAuth,
+    resolveShop: shopResolver.middleware,
+    limiter: perOwner(60_000, 30, 'billing', 'fail-closed'),
+    store: billingStore,
+    guard: billingGuard,
+    config: billingConfigFromEnv(env),
+    businessNameOf,
+    findOwner:
+      options.findOwner ??
+      (async ({ email, ownerId }) => {
+        try {
+          const user = email
+            ? await boot.adminAuth.getUserByEmail(email)
+            : await boot.adminAuth.getUser(String(ownerId));
+          return { uid: user.uid, email: user.email ?? '' };
+        } catch (error) {
+          if ((error as { code?: string }).code === 'auth/user-not-found') return null;
+          throw error;
+        }
+      }),
+  });
+
   mountStaffRoutes({
     app,
     requireAuth,
@@ -365,6 +401,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     app,
     requireAuth,
     resolveShop: shopResolver.middleware,
+    writeGate: billingGuard.requireWritable,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {

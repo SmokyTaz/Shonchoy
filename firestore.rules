@@ -376,5 +376,14 @@ service cloud.firestore {
     match /staffInvites/{email} {
       allow read, write: if false;
     }
+
+    // Plans and payments (server/billing.ts). Written only by the server; the
+    // app reads them through /api/v1/billing.
+    match /users/{userId}/billing/{docId} {
+      allow read, write: if false;
+    }
+    match /users/{userId}/billingEvents/{eventId} {
+      allow read, write: if false;
+    }
   }
 }
