@@ -23,6 +23,7 @@ First pilot: **one owner, one shop, one shared stock pool**. The concurrent sale
 | Read the principal audit of current `main` | [Audit 2026-12-06](docs/AUDIT_2026-12-06.md) |
 | See what shipped, what passed, and what still blocks rollout | [Pilot readiness](docs/PILOT_READINESS.md) |
 | Prepare protected staging, verify release, or roll back | [Hosted release runbook](docs/HOSTED_RELEASE.md) |
+| Take the app live on 1 January 2027 (dates, environment variables, rehearsal, rollback) | [Launch runbook](docs/LAUNCH_RUNBOOK.md) |
 | Open or review a pull request | [Contributing](CONTRIBUTING.md) and [agent handoff](AGENTS.md) |
 
 Current release decisions belong in the readiness checklist. [Session notes](SESSION.md) and the linked historical evidence record older runs, not current status.
