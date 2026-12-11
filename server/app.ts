@@ -23,13 +23,40 @@ import { resolveStagingRuntime } from './stagingFirebase.ts';
 import { restoreLedger, RestoreConflict } from './restoreLedger.ts';
 import {
   createFirestoreRateLimitStore,
+  createMemoryRateLimitStore,
   createRateLimiter,
   securityHeaders,
   type RateLimitStore,
 } from './httpGuards.ts';
 import { createAdminLedgerStore } from './ledger/adminStore.ts';
 import { createLedgerLogger } from './ledger/log.ts';
+import { createFirestoreConsentStore, mountLegalRoutes, type ConsentStore } from './legal.ts';
+import {
+  billingConfigFromEnv,
+  createBillingGuard,
+  createFirestoreBillingStore,
+  mountBillingRoutes,
+  type BillingStore,
+} from './billing.ts';
 import { mountLedgerRoutes } from './ledger/routes.ts';
+import {
+  createFirestoreStaffStore,
+  createShopResolver,
+  mountStaffRoutes,
+  type StaffStore,
+} from './staff.ts';
+import {
+  captureServerError,
+  clientErrorIntake,
+  cspReportIntake,
+  createErrorReporter,
+  errorHandler,
+  getErrorReporter,
+  requestContext,
+  resolveObservabilityConfig,
+  setErrorReporter,
+  type ErrorReporter,
+} from './observability.ts';
 
 export type AuthRequest = Request & {
   user?: DecodedIdToken;
@@ -42,6 +69,17 @@ export type CreateAppOptions = {
   database?: Firestore;
   rateLimitStore?: RateLimitStore;
   serveSpa?: boolean;
+  /** Override error tracking (tests). Defaults to stdout logs plus Sentry when SENTRY_DSN is set. */
+  errorReporter?: ErrorReporter;
+  /** Override where legal acceptances are kept (tests). Defaults to Firestore. */
+  consentStore?: ConsentStore;
+  /** Override where staff and invites are kept (tests). Defaults to Firestore. */
+  staffStore?: StaffStore;
+  /** Override how a shop's display name is looked up for invites (tests). */
+  businessNameOf?: (ownerId: string) => Promise<string>;
+  billingStore?: BillingStore;
+  /** Owner lookup for the operator's billing tools; Firebase Auth when absent. */
+  findOwner?: (query: { email?: string; ownerId?: string }) => Promise<{ uid: string; email: string } | null>;
 };
 
 function sanitizeText(value: unknown, maxLen = 200): string {
@@ -177,8 +215,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     );
   }
 
+  setErrorReporter(
+    options.errorReporter ?? createErrorReporter({ config: resolveObservabilityConfig(env) })
+  );
+
   const app = express();
   app.disable('x-powered-by');
+  app.use(requestContext());
   app.use(
     securityHeaders({
       production: env.NODE_ENV === 'production',
@@ -204,12 +247,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
         typeof (err as { code?: unknown }).code === 'string'
           ? (err as { code: string }).code
           : 'auth/unknown';
-      console.warn(`Firebase ID token verification failed (${code}).`);
+      console.warn(JSON.stringify({ type: 'shonchoy.auth', outcome: 'rejected', code }));
       return res.status(401).json({ error: 'Unauthorized: Invalid or expired session.' });
     }
   };
 
   const rateLimits = options.rateLimitStore ?? createFirestoreRateLimitStore(boot.database);
+  const localRateLimits = createMemoryRateLimitStore();
+  // A fail-open limiter keeps the till working when its store is down. Report that
+  // outage, at most once a minute per scope, so it is seen without flooding alerts.
+  const limiterOutageReportedAt = new Map<string, number>();
+  const onLimiterStoreFailure = (error: unknown, meta: { uid: string; scope: string }) => {
+    console.warn(JSON.stringify({ type: 'ratelimit-unavailable', scope: meta.scope, uid: meta.uid }));
+    const last = limiterOutageReportedAt.get(meta.scope) ?? 0;
+    if (Date.now() - last < 60_000) return;
+    limiterOutageReportedAt.set(meta.scope, Date.now());
+    captureServerError(error, { route: `rate-limit:${meta.scope}`, tags: { failOpen: 'true' } });
+  };
   const perOwner = (
     windowMs: number,
     max: number,
@@ -222,12 +276,47 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       scope,
       store: rateLimits,
       onStoreError,
+      onStoreFailure: onLimiterStoreFailure,
+      localStore: localRateLimits,
       key: (req) => (req as AuthRequest).user?.uid,
     });
 
+  // Liveness: answers without touching the database, for load balancers and quick checks.
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, release: getErrorReporter().config.release });
   });
+
+  // Readiness: proves this instance can reach Firestore. Point the uptime monitor here.
+  // Costs one document read per check (about 9,000 reads a month at a 5-minute interval).
+  app.get('/api/health/ready', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        boot.database.collection('_health').doc('ready').get(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Firestore readiness check timed out')), 3000);
+        }),
+      ]);
+      return res.json({ ok: true, firestore: 'ok', ms: Date.now() - started, release: getErrorReporter().config.release });
+    } catch (error) {
+      captureServerError(error, { route: '/api/health/ready', status: 503 });
+      return res.status(503).json({ ok: false, firestore: 'unreachable', ms: Date.now() - started });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
+
+  // Browser crash reports. Unauthenticated on purpose (errors can happen before sign-in),
+  // so it is size-capped, rate-limited per IP in memory and stores nothing.
+  app.post('/api/v1/client-errors', express.json({ limit: '16kb' }), clientErrorIntake());
+  app.post(
+    '/api/v1/csp-reports',
+    express.json({ limit: '16kb', type: ['application/csp-report', 'application/reports+json', 'application/json'] }),
+    cspReportIntake()
+  );
 
   app.post(
     '/api/v1/restore',
@@ -247,6 +336,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
         if (error instanceof RestoreConflict) {
           return res.status(409).json({ error: error.message });
         }
+        captureServerError(error, { route: '/api/v1/restore', status: 409, uid: req.user.uid });
         return res
           .status(409)
           .json({ error: 'Restore could not commit. Check database access, backup size and record conflicts.' });
@@ -256,9 +346,62 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
 
   app.use(express.json({ limit: '100kb' }));
 
+  mountLegalRoutes({
+    app,
+    requireAuth,
+    limiter: perOwner(60_000, 30, 'legal', 'fail-closed'),
+    store: options.consentStore ?? createFirestoreConsentStore(boot.database),
+  });
+
+  const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
+  const shopResolver = createShopResolver({ store: staffStore });
+  const businessNameOf =
+    options.businessNameOf ??
+    (async (ownerId: string) => {
+      const snap = await boot.database.doc(`users/${ownerId}`).get();
+      const name = snap.get('businessName');
+      return typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : 'Shonchoy shop';
+    });
+  const billingStore = options.billingStore ?? createFirestoreBillingStore(boot.database);
+  const billingGuard = createBillingGuard({ store: billingStore });
+  mountBillingRoutes({
+    app,
+    requireAuth,
+    resolveShop: shopResolver.middleware,
+    limiter: perOwner(60_000, 30, 'billing', 'fail-closed'),
+    store: billingStore,
+    guard: billingGuard,
+    config: billingConfigFromEnv(env),
+    businessNameOf,
+    findOwner:
+      options.findOwner ??
+      (async ({ email, ownerId }) => {
+        try {
+          const user = email
+            ? await boot.adminAuth.getUserByEmail(email)
+            : await boot.adminAuth.getUser(String(ownerId));
+          return { uid: user.uid, email: user.email ?? '' };
+        } catch (error) {
+          if ((error as { code?: string }).code === 'auth/user-not-found') return null;
+          throw error;
+        }
+      }),
+  });
+
+  mountStaffRoutes({
+    app,
+    requireAuth,
+    limiter: perOwner(60_000, 30, 'staff', 'fail-closed'),
+    store: staffStore,
+    resolver: shopResolver,
+    businessNameOf,
+  });
+
   mountLedgerRoutes({
     app,
     requireAuth,
+    resolveShop: shopResolver.middleware,
+    writeGate: billingGuard.requireWritable,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {
@@ -322,6 +465,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     }
   );
 
+  // Unknown /api routes answer JSON 404 instead of falling through to the SPA.
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found.' });
+  });
+
   const serveSpa = options.serveSpa !== false;
   if (serveSpa) {
     if (env.NODE_ENV !== 'production') {
@@ -339,6 +487,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       });
     }
   }
+
+  app.use(errorHandler());
 
   return app;
 }

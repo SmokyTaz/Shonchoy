@@ -1,3 +1,4 @@
+import { actorFields } from './actor.ts';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { collectedTaka, duePoisha } from '../../domain/invoiceMath.ts';
 import { fromPoisha, toPoisha } from '../../domain/money.ts';
@@ -118,6 +119,7 @@ export async function recordPayment(
       transactionId: cleanTxn,
       amount,
       status: 'completed',
+      ...actorFields(),
       createdAt: FieldValue.serverTimestamp(),
     });
     writeAudit(tx, db, {

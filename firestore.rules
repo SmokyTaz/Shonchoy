@@ -32,6 +32,20 @@ service cloud.firestore {
       return isSignedIn() && ownerId == request.auth.uid;
     }
 
+    // A cashier the owner added through the staff API. The server writes
+    // users/{ownerId}/staff/{uid}; removal sets active to false.
+    function isActiveStaff(ownerId) {
+      return isEmailVerified()
+        && isValidId(ownerId)
+        && exists(/databases/$(database)/documents/users/$(ownerId)/staff/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(ownerId)/staff/$(request.auth.uid)).data.active == true;
+    }
+
+    // Owners read their whole shop. Cashiers read what the till needs.
+    function canReadShop(ownerId) {
+      return isOwner(ownerId) || isActiveStaff(ownerId);
+    }
+
     function isNonEmptyString(val, maxLen) {
       return val is string && val.size() >= 1 && val.size() <= maxLen;
     }
@@ -127,12 +141,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Lookup keys (domain/customerKeys.ts) let the server find a customer by
+    // phone, email or name without reading every customer. Rules recompute
+    // each key from its field so a client write can never leave one stale.
+    function isPhoneKey(key, phone) {
+      let digits = phone.replace('[^0-9]', '');
+      return (digits.matches('880[0-9]{10}') && key == '0' + digits[3:13])
+        || (!digits.matches('880[0-9]{10}') && key == digits);
+    }
+
+    function hasCustomerKeys(data) {
+      return data.nameKey is string
+        && data.nameKey == data.name.trim().lower()
+        && data.phoneKey is string
+        && isPhoneKey(data.phoneKey, data.phone)
+        && data.emailKey is string
+        && (
+          ('email' in data && data.emailKey == data.email.trim().lower())
+          || (!('email' in data) && data.emailKey == '')
+        );
+    }
+
+    // Legacy rows written before the keys existed may lack all three; the
+    // server backfills them. Any row that has a key must have all of them.
+    function customerKeysOk(data) {
+      return !('nameKey' in data || 'phoneKey' in data || 'emailKey' in data)
+        || hasCustomerKeys(data);
+    }
+
     function isValidCustomer(data) {
       return data.keys().hasAll([
           'ownerId', 'name', 'phone', 'currentAddress', 'addressHistory', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'phone', 'email', 'currentAddress', 'addressHistory',
+          'nameKey', 'phoneKey', 'emailKey',
           'archived', 'archivedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -208,7 +251,7 @@ service cloud.firestore {
 
     // User Profiles: strict owner-only get/create/update; never listable
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isSignedIn() && isValidId(userId) && canReadShop(userId);
       allow list: if false;
       allow create: if isEmailVerified()
         && isValidId(userId)
@@ -259,8 +302,8 @@ service cloud.firestore {
     // Inventory: quantity is immutable for clients (including create). Metadata
     // edits are allowed; create/delete/archive/stock go through the Admin ledger.
     match /items/{itemId} {
-      allow get: if isSignedIn() && isValidId(itemId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(itemId) && canReadShop(existing().ownerId);
+      allow list: if isSignedIn() && canReadShop(resource.data.ownerId);
       allow create: if false;
       allow update: if isEmailVerified()
         && isValidId(itemId)
@@ -279,45 +322,48 @@ service cloud.firestore {
 
     // Customers: contact create/update stays client-side; delete is Admin archive.
     match /customers/{customerId} {
-      allow get: if isSignedIn() && isValidId(customerId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(customerId) && canReadShop(existing().ownerId);
+      allow list: if isSignedIn() && canReadShop(resource.data.ownerId);
       allow create: if isEmailVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
+        && hasCustomerKeys(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isEmailVerified()
         && isValidId(customerId)
         && isOwner(existing().ownerId)
         && isValidCustomer(incoming())
+        && customerKeysOk(incoming())
+        && (!('nameKey' in existing()) || hasCustomerKeys(incoming()))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'currentAddress', 'addressHistory', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'currentAddress', 'addressHistory', 'updatedAt'])
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'email', 'currentAddress', 'addressHistory',
+          'nameKey', 'phoneKey', 'emailKey', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 
     // Invoices and payments are Admin-only writes. Cancel issues a credit note.
     match /invoices/{invoiceId} {
-      allow get: if isSignedIn() && isValidId(invoiceId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(invoiceId) && canReadShop(existing().ownerId);
+      allow list: if isSignedIn() && canReadShop(resource.data.ownerId);
       allow create, update, delete: if false;
     }
 
     match /payments/{paymentId} {
-      allow get: if isSignedIn() && isValidId(paymentId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(paymentId) && canReadShop(existing().ownerId);
+      allow list: if isSignedIn() && canReadShop(resource.data.ownerId);
       allow create, update, delete: if false;
     }
 
     // Credit notes, stock movements, and audit events are Admin-only writes.
     // Owners may list/get their own rows for day-end and history; clients never write.
     match /creditNotes/{creditNoteId} {
-      allow get: if isSignedIn() && isValidId(creditNoteId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(creditNoteId) && canReadShop(existing().ownerId);
+      allow list: if isSignedIn() && canReadShop(resource.data.ownerId);
       allow create, update, delete: if false;
     }
 
@@ -344,6 +390,31 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /users/{userId}/rateLimits/{key} {
+      allow read, write: if false;
+    }
+    // Terms/privacy acceptances are written once by the server (Admin SDK) as
+    // evidence; clients read status through /api/v1/legal/consent only.
+    match /users/{userId}/legalConsents/{version} {
+      allow read, write: if false;
+    }
+
+    // Staff records, memberships and invites change only through the API.
+    match /users/{userId}/staff/{memberId} {
+      allow read, write: if false;
+    }
+    match /staffMemberships/{uid} {
+      allow read, write: if false;
+    }
+    match /staffInvites/{email} {
+      allow read, write: if false;
+    }
+
+    // Plans and payments (server/billing.ts). Written only by the server; the
+    // app reads them through /api/v1/billing.
+    match /users/{userId}/billing/{docId} {
+      allow read, write: if false;
+    }
+    match /users/{userId}/billingEvents/{eventId} {
       allow read, write: if false;
     }
   }

@@ -33,6 +33,7 @@ import { recordPayment } from './payment.ts';
 import { cancelInvoice } from './cancel.ts';
 import { adjustStock } from './stock.ts';
 import { fingerprint, makeId, safeInt } from './recordHelpers.ts';
+import { ensureLedgerIndex, isIndexed, ledgerIndexRef, skuKeyRef } from './ledgerIndex.ts';
 import type {
   AdminLedgerStore,
   ArchiveResult,
@@ -65,14 +66,27 @@ async function* eachOwnerPage(
   }
 }
 
+/** Backfill the lookup index before a write; on failure the write uses full reads. */
+async function prepareIndex(db: Firestore, uid: string): Promise<void> {
+  try {
+    await ensureLedgerIndex(db, uid);
+  } catch (error) {
+    console.error('Ledger index backfill failed; using full reads.', error);
+  }
+}
+
 export function createAdminLedgerStore(db: Firestore): AdminLedgerStore {
   return {
-    createSale: (uid, input) => createSale(db, uid, input),
+    async createSale(uid, input) {
+      await prepareIndex(db, uid);
+      return createSale(db, uid, input);
+    },
     recordPayment: (uid, input) => recordPayment(db, uid, input),
     cancelInvoice: (uid, input) => cancelInvoice(db, uid, input),
     adjustStock: (uid, input) => adjustStock(db, uid, input),
 
     async createItem(uid, input): Promise<CreateItemResult> {
+      await prepareIndex(db, uid);
       const cleanName = input.name.trim().slice(0, 160);
       const cleanSku = input.sku.trim().slice(0, 64).toUpperCase();
       const cleanCategory = ((input.category || 'General').trim() || 'General').slice(0, 80);
@@ -109,13 +123,21 @@ export function createAdminLedgerStore(db: Firestore): AdminLedgerStore {
           return { itemId: String(prior.data.itemId), replayed: true };
         }
 
-        // Single-field owner query avoids a composite index deploy in B-1.
-        const existing = await tx.get(db.collection('items').where('ownerId', '==', uid));
-        if (
-          existing.docs.some(
+        // Each SKU is reserved by a key doc, so a new item reads one doc instead
+        // of the owner's whole inventory. Owners not yet backfilled keep the
+        // full read (see ledgerIndex.ts).
+        const skuRef = skuKeyRef(db, uid, cleanSku);
+        const indexed = isIndexed(await tx.get(ledgerIndexRef(db, uid)));
+        let taken: boolean;
+        if (indexed) {
+          taken = (await tx.get(skuRef)).exists;
+        } else {
+          const existing = await tx.get(db.collection('items').where('ownerId', '==', uid));
+          taken = existing.docs.some(
             (docSnap) => String(docSnap.data().sku || '').toUpperCase() === cleanSku
-          )
-        ) {
+          );
+        }
+        if (taken) {
           throw new LedgerError(
             'shonchoy/sku-conflict',
             'An inventory item with this SKU already exists.',
@@ -146,6 +168,7 @@ export function createAdminLedgerStore(db: Firestore): AdminLedgerStore {
           ref: null,
           reason: 'opening',
         });
+        tx.set(skuRef, { itemId });
         tx.set(keyRef, { itemId, payloadHash });
         writeAudit(tx, db, {
           ownerId: uid,

@@ -1,3 +1,4 @@
+import { LEGAL_TEXT_IS_DRAFT } from '../domain/legal';
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
@@ -80,6 +81,10 @@ interface AccountViewProps {
   ) => Promise<void>;
   onOpenWorkspace: () => void;
   onSignOut: () => Promise<void>;
+  /** Owner's staff section (invite, revoke, remove cashiers). */
+  staffPanel?: React.ReactNode;
+  /** Owner's plan, trial and payments (and the operator's tools when allowed). */
+  billingPanel?: React.ReactNode;
 }
 
 export const AccountView: React.FC<AccountViewProps> = ({
@@ -93,6 +98,8 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onUpdateProfile,
   onOpenWorkspace,
   onSignOut,
+  staffPanel,
+  billingPanel,
 }) => {
   const t = TRANSLATIONS[locale];
   const theme = getAccentTheme(profile?.brandAccent);
@@ -823,43 +830,47 @@ export const AccountView: React.FC<AccountViewProps> = ({
         </form>
       </section>
 
-      {/* Shonchoy subscription (manual interim billing — A6) */}
-      <section
-        className="bg-white border border-slate-200 rounded-xl p-6"
-        lang="en"
-        aria-labelledby="shonchoy-subscription-heading"
-      >
-        <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
-          <div className="p-2 bg-slate-100 text-slate-700 rounded-lg shrink-0">
-            <Smartphone size={18} />
+      {/* Shonchoy subscription: the live panel when the server answers, else the static pay-to text (A6). */}
+      {billingPanel ?? (
+        <section
+          className="bg-white border border-slate-200 rounded-xl p-6"
+          lang="en"
+          aria-labelledby="shonchoy-subscription-heading"
+        >
+          <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
+            <div className="p-2 bg-slate-100 text-slate-700 rounded-lg shrink-0">
+              <Smartphone size={18} />
+            </div>
+            <div>
+              <h2
+                id="shonchoy-subscription-heading"
+                className="text-base font-semibold text-slate-900"
+              >
+                Shonchoy subscription
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                How to pay for Shonchoy (manual bKash / Nagad — no in-app checkout).
+              </p>
+            </div>
           </div>
-          <div>
-            <h2
-              id="shonchoy-subscription-heading"
-              className="text-base font-semibold text-slate-900"
-            >
-              Shonchoy subscription
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              How to pay for Shonchoy (manual bKash / Nagad — no in-app checkout).
+
+          <div className="mt-5 space-y-3 text-sm text-slate-700">
+            <p>{subscriptionPayInstructions()}</p>
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm text-slate-900">
+              bKash / Nagad receive number:{' '}
+              <span className="font-semibold tracking-wide">
+                {SHONCHOY_SUBSCRIPTION_RECEIVE_NUMBER}
+              </span>
+            </p>
+            <p className="text-xs text-slate-500">
+              Shop merchant wallet fields above are for your customers paying you —
+              not for Shonchoy subscription.
             </p>
           </div>
-        </div>
+        </section>
+      )}
 
-        <div className="mt-5 space-y-3 text-sm text-slate-700">
-          <p>{subscriptionPayInstructions()}</p>
-          <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm text-slate-900">
-            bKash / Nagad receive number:{' '}
-            <span className="font-semibold tracking-wide">
-              {SHONCHOY_SUBSCRIPTION_RECEIVE_NUMBER}
-            </span>
-          </p>
-          <p className="text-xs text-slate-500">
-            Shop merchant wallet fields above are for your customers paying you —
-            not for Shonchoy subscription.
-          </p>
-        </div>
-      </section>
+      {staffPanel}
 
       {/* Account & Backup Management */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
@@ -947,26 +958,29 @@ export const AccountView: React.FC<AccountViewProps> = ({
         </div>
 
         <nav
-          aria-label="Legal drafts"
+          aria-label={locale === 'bn' ? 'আইনি কাগজ' : 'Legal'}
           className="mt-5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600"
-          lang="en"
         >
           <a
             href="/privacy"
             className="font-medium text-slate-700 underline-offset-2 hover:underline"
           >
-            Privacy Policy (draft)
+            {locale === 'bn' ? 'গোপনীয়তা নীতি' : 'Privacy Policy'}
           </a>
           <span aria-hidden="true">·</span>
           <a
             href="/terms"
             className="font-medium text-slate-700 underline-offset-2 hover:underline"
           >
-            Terms of Service (draft)
+            {locale === 'bn' ? 'ব্যবহারের শর্তাবলী' : 'Terms of Service'}
           </a>
-          <span className="basis-full text-slate-500">
-            Draft pages pending Fahad approval — not published legal finality.
-          </span>
+          {LEGAL_TEXT_IS_DRAFT && (
+            <span className="basis-full text-slate-500">
+              {locale === 'bn'
+                ? 'খসড়া, চূড়ান্ত আইনি অনুমোদনের অপেক্ষায়।'
+                : 'Drafts awaiting final legal approval.'}
+            </span>
+          )}
         </nav>
       </section>
     </div>

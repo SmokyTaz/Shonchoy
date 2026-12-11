@@ -44,7 +44,28 @@ try {
 
   const health = await fetch('http://127.0.0.1:' + port + '/api/health');
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { ok: true });
+  const healthBody = await health.json();
+  assert.equal(healthBody.ok, true);
+  assert.equal(typeof healthBody.release, 'string');
+  assert.match(health.headers.get('x-request-id') ?? '', /^[A-Za-z0-9._:-]{8,128}$/);
+
+  const unknownApi = await fetch('http://127.0.0.1:' + port + '/api/v1/does-not-exist');
+  assert.equal(unknownApi.status, 404);
+  assert.match(unknownApi.headers.get('content-type') ?? '', /application\/json/);
+
+  const clientError = await fetch('http://127.0.0.1:' + port + '/api/v1/client-errors', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'error', name: 'Error', message: 'smoke test error', url: '/' }),
+  });
+  assert.equal(clientError.status, 202);
+
+  const cspReport = await fetch('http://127.0.0.1:' + port + '/api/v1/csp-reports', {
+    method: 'POST',
+    headers: { 'content-type': 'application/csp-report' },
+    body: JSON.stringify({ 'csp-report': { 'effective-directive': 'img-src', 'blocked-uri': 'https://smoke.invalid/x.png', 'document-uri': '/' } }),
+  });
+  assert.equal(cspReport.status, 204);
 
   for (const route of ['/', '/invoices']) {
     const response = await fetch('http://127.0.0.1:' + port + route);
@@ -69,8 +90,27 @@ try {
   });
   assert.equal(deniedLedger.status, 401);
 
+  const deniedConsent = await fetch('http://127.0.0.1:' + port + '/api/v1/legal/consent');
+  assert.equal(deniedConsent.status, 401);
+  const deniedStaff = await fetch('http://127.0.0.1:' + port + '/api/v1/staff/me');
+  assert.equal(deniedStaff.status, 401);
+  const deniedBilling = await fetch('http://127.0.0.1:' + port + '/api/v1/billing');
+  assert.equal(deniedBilling.status, 401);
+  for (const route of ['/privacy', '/terms']) {
+    const page = await fetch('http://127.0.0.1:' + port + route);
+    assert.equal(page.status, 200);
+  }
+  // Offline start-up: the worker and manifest must be real files, not the SPA page.
+  const worker = await fetch('http://127.0.0.1:' + port + '/sw.js');
+  assert.equal(worker.status, 200);
+  assert.match(worker.headers.get('content-type') ?? '', /javascript/);
+  assert.match(await worker.text(), /shonchoy-shell-v1/);
+  const manifest = await fetch('http://127.0.0.1:' + port + '/manifest.webmanifest');
+  assert.equal(manifest.status, 200);
+  assert.equal((await manifest.json()).start_url, '/');
+
   console.log(
-    'Production home, deep link, /api/health, security headers, restore auth and ledger auth passed.'
+    'Production home, deep link, /api/health, API 404, client error intake, security headers, restore, ledger, consent and staff auth, legal pages, and the offline worker and manifest passed.'
   );
 } finally {
   child.kill();

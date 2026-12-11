@@ -7,6 +7,13 @@ const text = (max: number) => z.string().min(1).max(max);
 const date = z.iso.datetime({ offset: true }).transform(value => Timestamp.fromDate(new Date(value)));
 const method = z.enum(['cash', 'bkash', 'nagad']);
 const amount = z.number().min(0).max(2_000_000_000);
+// Who made a sale or took a payment (staff logins). Optional: older backups
+// and owner-only shops have none.
+const actor = {
+  createdBy: id.optional(),
+  createdByRole: z.enum(['owner', 'cashier']).optional(),
+  createdByName: z.string().max(80).optional(),
+};
 const item = z.object({
   id, name: text(160), sku: text(64), category: text(80),
   quantity: z.int().min(0).max(10_000_000), price: amount.positive(),
@@ -30,6 +37,7 @@ const invoice = z.object({
   cancelledAt: date.optional(),
   creditNoteNumber: z.string().max(64).optional(),
   createdAt: date,
+  ...actor,
 });
 const payment = z.object({
   id, invoiceId: id, invoiceNumber: text(64), customerName: text(160), method,
@@ -37,6 +45,7 @@ const payment = z.object({
   // An export may include the listener's unclassified-row marker. Do not let
   // Zod strip it and silently restore the row using fallback method/status.
   needsReview: z.literal(false).optional(),
+  ...actor,
 });
 const creditNote = z.object({
   id,
