@@ -19,6 +19,8 @@ import {
 } from './schemas.ts';
 import type { AdminLedgerStore } from './types.ts';
 import { captureServerError } from '../observability.ts';
+import { withActor, type StaffRole } from './actor.ts';
+import { requireRole, shopOf } from '../staff.ts';
 
 type AuthRequest = Request & {
   user?: { uid?: string; email_verified?: boolean };
@@ -36,7 +38,25 @@ export type LedgerRouterDeps = {
     report: RequestHandler;
   };
   log?: LedgerLogger;
+  /**
+   * Decides which shop the call acts on and who is acting (see server/staff.ts).
+   * Without one, every caller acts on their own shop as its owner.
+   */
+  resolveShop?: RequestHandler;
 };
+
+const ownShop: RequestHandler = (req, _res, next) => {
+  const user = (req as AuthRequest).user!;
+  (req as Request & { shop?: unknown }).shop = {
+    ownerId: user.uid!,
+    role: 'owner',
+    actor: { uid: user.uid!, role: 'owner', name: 'Owner' },
+  };
+  next();
+};
+
+const OWNER: StaffRole[] = ['owner'];
+const ANY_STAFF: StaffRole[] = ['owner', 'cashier'];
 
 function requireVerifiedOwner(req: AuthRequest, res: Response, next: NextFunction) {
   if (!req.user?.uid) {
@@ -100,7 +120,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       const started = Date.now();
       const authReq = req as AuthRequest;
       try {
-        const body = await handler(authReq, res);
+        const body = await withActor(shopOf(req).actor, () => handler(authReq, res));
         if (res.headersSent) return;
         const replayed =
           body && typeof body === 'object' && 'replayed' in body
@@ -144,30 +164,39 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       }
     };
 
-  const gate = (limiter: RequestHandler) => [requireAuth, requireVerifiedOwner, limiter];
+  const resolveShop = deps.resolveShop ?? ownShop;
+  // Cashiers can sell, take payments and see the day-end summary. Everything
+  // that changes past records, prices or stock by hand stays with the owner.
+  const gate = (limiter: RequestHandler, roles: StaffRole[] = OWNER) => [
+    requireAuth,
+    requireVerifiedOwner,
+    resolveShop,
+    requireRole(...roles),
+    limiter,
+  ];
 
   app.post(
     '/api/v1/ledger/sales',
-    ...gate(limiters.sale),
+    ...gate(limiters.sale, ANY_STAFF),
     wrap(
       '/api/v1/ledger/sales',
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
       async (req) => {
         const body = saleBodySchema.parse(req.body);
-        return store.createSale(req.user!.uid!, body);
+        return store.createSale(shopOf(req).ownerId, body);
       }
     )
   );
 
   app.post(
     '/api/v1/ledger/payments',
-    ...gate(limiters.payment),
+    ...gate(limiters.payment, ANY_STAFF),
     wrap(
       '/api/v1/ledger/payments',
       (req) => (req.body as { transactionId?: string } | undefined)?.transactionId,
       async (req) => {
         const body = paymentBodySchema.parse(req.body);
-        return store.recordPayment(req.user!.uid!, body);
+        return store.recordPayment(shopOf(req).ownerId, body);
       }
     )
   );
@@ -181,7 +210,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       async (req) => {
         const body = cancelBodySchema.parse(req.body);
         const invoiceId = String(req.params.id || '');
-        return store.cancelInvoice(req.user!.uid!, { ...body, invoiceId });
+        return store.cancelInvoice(shopOf(req).ownerId, { ...body, invoiceId });
       }
     )
   );
@@ -194,7 +223,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
       async (req) => {
         const body = stockAdjustBodySchema.parse(req.body);
-        return store.adjustStock(req.user!.uid!, body);
+        return store.adjustStock(shopOf(req).ownerId, body);
       }
     )
   );
@@ -207,7 +236,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
       async (req) => {
         const body = createItemBodySchema.parse(req.body);
-        return store.createItem(req.user!.uid!, body);
+        return store.createItem(shopOf(req).ownerId, body);
       }
     )
   );
@@ -220,7 +249,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveItem(req.user!.uid!, {
+        return store.archiveItem(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || ''),
         });
@@ -236,7 +265,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
       (req) => (req.body as { requestId?: string } | undefined)?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveCustomer(req.user!.uid!, {
+        return store.archiveCustomer(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || ''),
         });
@@ -247,14 +276,14 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
   // Day-end numbers must not depend on the client's capped live-listener window.
   app.get(
     '/api/v1/ledger/reports/day-end',
-    ...gate(limiters.report),
+    ...gate(limiters.report, ANY_STAFF),
     wrap(
       '/api/v1/ledger/reports/day-end',
       () => undefined,
       async (req) => {
         const { day } = dayEndQuerySchema.parse(req.query);
         const { invoices, payments, creditNotes } = await store.dayEnd(
-          req.user!.uid!,
+          shopOf(req).ownerId,
           day
         );
         return buildDayEndReport(day, invoices, payments, creditNotes);
@@ -269,7 +298,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
     wrap(
       '/api/v1/ledger/reports/collections',
       () => undefined,
-      async (req) => store.collections(req.user!.uid!)
+      async (req) => store.collections(shopOf(req).ownerId)
     )
   );
 }

@@ -273,6 +273,11 @@ var text = (max) => z.string().min(1).max(max);
 var date = z.iso.datetime({ offset: true }).transform((value) => Timestamp.fromDate(new Date(value)));
 var method = z.enum(["cash", "bkash", "nagad"]);
 var amount = z.number().min(0).max(2e9);
+var actor = {
+  createdBy: id.optional(),
+  createdByRole: z.enum(["owner", "cashier"]).optional(),
+  createdByName: z.string().max(80).optional()
+};
 var item = z.object({
   id,
   name: text(160),
@@ -317,7 +322,8 @@ var invoice = z.object({
   cancelled: z.boolean().optional(),
   cancelledAt: date.optional(),
   creditNoteNumber: z.string().max(64).optional(),
-  createdAt: date
+  createdAt: date,
+  ...actor
 });
 var payment = z.object({
   id,
@@ -331,7 +337,8 @@ var payment = z.object({
   createdAt: date,
   // An export may include the listener's unclassified-row marker. Do not let
   // Zod strip it and silently restore the row using fallback method/status.
-  needsReview: z.literal(false).optional()
+  needsReview: z.literal(false).optional(),
+  ...actor
 });
 var creditNote = z.object({
   id,
@@ -850,7 +857,11 @@ function invoiceFromRecord(id3, data) {
     cancelled: data.cancelled === true,
     cancelledAt: data.cancelledAt ? toIsoString(data.cancelledAt) : void 0,
     creditNoteNumber: data.creditNoteNumber ? String(data.creditNoteNumber) : void 0,
-    createdAt: toIsoString(data.createdAt)
+    createdAt: toIsoString(data.createdAt),
+    ...typeof data.createdByName === "string" && data.createdByName ? {
+      soldByName: data.createdByName.slice(0, 80),
+      soldByRole: data.createdByRole === "cashier" ? "cashier" : "owner"
+    } : {}
   };
 }
 function paymentFromRecord(id3, data) {
@@ -900,6 +911,21 @@ function isLedgerError(error) {
 }
 function assertNever(value, message = "Unhandled union member") {
   throw new Error(`${message}: ${String(value)}`);
+}
+
+// server/ledger/actor.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var storage = new AsyncLocalStorage();
+function withActor(actor2, fn) {
+  return storage.run(actor2, fn);
+}
+function currentActor() {
+  return storage.getStore();
+}
+function actorFields() {
+  const actor2 = currentActor();
+  if (!actor2) return {};
+  return { createdBy: actor2.uid, createdByRole: actor2.role, createdByName: actor2.name };
 }
 
 // server/ledger/txHelpers.ts
@@ -1035,6 +1061,7 @@ function writeAudit(tx, db, input) {
     action: input.action,
     ref: input.ref,
     summary: input.summary,
+    ...actorFields(),
     createdAt: FieldValue.serverTimestamp()
   });
 }
@@ -1406,6 +1433,7 @@ async function createSale(db, uid, input) {
       amountPaid: isPaid ? totals.total : 0,
       paymentMethod: paymentMethod2,
       cancelled: false,
+      ...actorFields(),
       createdAt: FieldValue2.serverTimestamp(),
       updatedAt: FieldValue2.serverTimestamp()
     };
@@ -1435,6 +1463,7 @@ async function createSale(db, uid, input) {
         transactionId: txnId,
         amount: totals.total,
         status: "completed",
+        ...actorFields(),
         createdAt: FieldValue2.serverTimestamp()
       });
     }
@@ -1560,6 +1589,7 @@ async function recordPayment(db, uid, input) {
       transactionId: cleanTxn,
       amount: amount2,
       status: "completed",
+      ...actorFields(),
       createdAt: FieldValue3.serverTimestamp()
     });
     writeAudit(tx, db, {
@@ -2627,7 +2657,341 @@ var dayEndQuerySchema = z2.object({
   day: calendarDay
 });
 
+// server/staff.ts
+import { FieldValue as FieldValue7 } from "firebase-admin/firestore";
+import { z as z3 } from "zod";
+var MAX_STAFF_PER_SHOP = 10;
+var MEMBERSHIP_CACHE_MS = 3e4;
+var SHOP_HEADER = "x-shonchoy-shop";
+var StaffError = class extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function normalizeEmail(value) {
+  return value.trim().toLowerCase();
+}
+var emailSchema = z3.string().trim().max(254).email().transform(normalizeEmail).refine((email) => !email.includes("/"));
+function iso(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : "";
+}
+function createFirestoreStaffStore(db) {
+  const memberRef = (ownerId, uid) => db.doc(`users/${ownerId}/staff/${uid}`);
+  const membershipRef = (uid) => db.doc(`staffMemberships/${uid}`);
+  const inviteRef = (email) => db.doc(`staffInvites/${email}`);
+  const toMember = (data) => ({
+    uid: String(data.uid),
+    name: String(data.name ?? ""),
+    email: String(data.email ?? ""),
+    role: "cashier",
+    active: data.active === true,
+    addedAt: iso(data.addedAt)
+  });
+  const toInvite = (data) => ({
+    email: String(data.email),
+    ownerId: String(data.ownerId),
+    role: "cashier",
+    businessName: String(data.businessName ?? ""),
+    invitedAt: iso(data.invitedAt)
+  });
+  return {
+    async getMember(ownerId, uid) {
+      const snap = await memberRef(ownerId, uid).get();
+      return snap.exists ? toMember(snap.data()) : null;
+    },
+    async membershipOf(uid) {
+      const snap = await membershipRef(uid).get();
+      const data = snap.data();
+      return snap.exists && data?.active === true ? { ownerId: String(data.ownerId), role: "cashier" } : null;
+    },
+    async inviteFor(email) {
+      const snap = await inviteRef(email).get();
+      return snap.exists ? toInvite(snap.data()) : null;
+    },
+    async list(ownerId) {
+      const [members, invites] = await Promise.all([
+        db.collection(`users/${ownerId}/staff`).where("active", "==", true).get(),
+        db.collection("staffInvites").where("ownerId", "==", ownerId).get()
+      ]);
+      return {
+        members: members.docs.map((d) => toMember(d.data())),
+        invites: invites.docs.map((d) => toInvite(d.data()))
+      };
+    },
+    async invite(ownerId, email, businessName, now) {
+      return db.runTransaction(async (tx) => {
+        const ref = inviteRef(email);
+        const existing = await tx.get(ref);
+        if (existing.exists) {
+          const invite = toInvite(existing.data());
+          if (invite.ownerId !== ownerId) {
+            throw new StaffError("shonchoy/staff-invite-taken", "This email already has an invite from another shop.", 409);
+          }
+          return invite;
+        }
+        const [active, open] = await Promise.all([
+          tx.get(db.collection(`users/${ownerId}/staff`).where("active", "==", true)),
+          tx.get(db.collection("staffInvites").where("ownerId", "==", ownerId))
+        ]);
+        if (active.size + open.size >= MAX_STAFF_PER_SHOP) {
+          throw new StaffError("shonchoy/staff-limit", `A shop can have at most ${MAX_STAFF_PER_SHOP} staff.`, 409);
+        }
+        tx.create(ref, { email, ownerId, role: "cashier", businessName, invitedAt: now });
+        return { email, ownerId, role: "cashier", businessName, invitedAt: now.toISOString() };
+      });
+    },
+    async revokeInvite(ownerId, email) {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(inviteRef(email));
+        if (snap.exists && snap.data().ownerId === ownerId) tx.delete(inviteRef(email));
+      });
+    },
+    async accept(uid, email, name, ownerId, now) {
+      return db.runTransaction(async (tx) => {
+        const [invite, membership] = await Promise.all([tx.get(inviteRef(email)), tx.get(membershipRef(uid))]);
+        if (!invite.exists || invite.data().ownerId !== ownerId) {
+          throw new StaffError("shonchoy/staff-invite-missing", "This invite is no longer open.", 404);
+        }
+        if (membership.exists && membership.data().active === true) {
+          throw new StaffError("shonchoy/staff-already-member", "Leave your current shop first.", 409);
+        }
+        const record = { uid, name, email, role: "cashier", active: true, addedAt: now };
+        tx.set(memberRef(ownerId, uid), record);
+        tx.set(membershipRef(uid), { ownerId, role: "cashier", active: true, updatedAt: now });
+        tx.delete(inviteRef(email));
+        return { uid, name, email, role: "cashier", active: true, addedAt: now.toISOString() };
+      });
+    },
+    async decline(email) {
+      await inviteRef(email).delete();
+    },
+    async remove(ownerId, uid, now) {
+      await db.runTransaction(async (tx) => {
+        const [member, membership] = await Promise.all([tx.get(memberRef(ownerId, uid)), tx.get(membershipRef(uid))]);
+        if (member.exists) tx.update(memberRef(ownerId, uid), { active: false, removedAt: now });
+        if (membership.exists && membership.data().ownerId === ownerId) {
+          tx.update(membershipRef(uid), { active: false, updatedAt: FieldValue7.serverTimestamp() });
+        }
+      });
+    }
+  };
+}
+function shopOf(req) {
+  const shop = req.shop;
+  if (!shop) throw new Error("resolveShop must run before shopOf");
+  return shop;
+}
+function displayName(user) {
+  const raw = user.name || (user.email ? user.email.split("@")[0] : "") || "Staff";
+  return raw.slice(0, 80);
+}
+function createShopResolver(options) {
+  const now = options.now ?? Date.now;
+  const cacheMs = options.cacheMs ?? MEMBERSHIP_CACHE_MS;
+  const cache = /* @__PURE__ */ new Map();
+  const middleware = async (req, res, next) => {
+    const authReq = req;
+    const user = authReq.user;
+    if (!user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+    const header = req.headers[SHOP_HEADER];
+    const requested = (Array.isArray(header) ? header[0] : header)?.trim();
+    const name = displayName(user);
+    if (!requested || requested === user.uid) {
+      authReq.shop = { ownerId: user.uid, role: "owner", actor: { uid: user.uid, role: "owner", name } };
+      return next();
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(requested)) {
+      return res.status(400).json({ error: "Invalid shop.", code: "shonchoy/invalid-request" });
+    }
+    const cacheKey = `${requested}/${user.uid}`;
+    const cachedUntil = cache.get(cacheKey) ?? 0;
+    if (cachedUntil <= now()) {
+      try {
+        const member = await options.store.getMember(requested, user.uid);
+        if (!member?.active) {
+          cache.delete(cacheKey);
+          return res.status(403).json({ error: "You are not staff at this shop.", code: "shonchoy/not-staff" });
+        }
+        cache.set(cacheKey, now() + cacheMs);
+        if (cache.size > 5e3) cache.clear();
+      } catch (error) {
+        captureServerError(error, { route: "staff:resolve", status: 503, uid: user.uid });
+        return res.status(503).json({ error: "Could not check staff access. Please try again.", code: "shonchoy/unavailable" });
+      }
+    }
+    authReq.shop = { ownerId: requested, role: "cashier", actor: { uid: user.uid, role: "cashier", name } };
+    return next();
+  };
+  return {
+    middleware,
+    forget(ownerId, uid) {
+      cache.delete(`${ownerId}/${uid}`);
+    }
+  };
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const shop = req.shop;
+    if (!shop || !roles.includes(shop.role)) {
+      return res.status(403).json({
+        error: "Only the shop owner can do this.",
+        code: "shonchoy/owner-only"
+      });
+    }
+    return next();
+  };
+}
+function requireVerified(req, res, next) {
+  if (!req.user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+  if (!req.user.email_verified || !req.user.email) {
+    return res.status(403).json({ error: "A verified account is required.", code: "shonchoy/forbidden" });
+  }
+  return next();
+}
+function mountStaffRoutes(deps) {
+  const { app: app2, requireAuth, limiter, store, resolver } = deps;
+  const now = deps.now ?? (() => /* @__PURE__ */ new Date());
+  const pre = [requireAuth, requireVerified, limiter];
+  const handle = (route, fn) => async (req, res) => {
+    try {
+      const body = await fn(req, res);
+      if (!res.headersSent) res.json(body ?? { ok: true });
+    } catch (error) {
+      if (error instanceof StaffError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      if (error instanceof z3.ZodError) {
+        return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
+      }
+      captureServerError(error, { route, status: 503, uid: req.user?.uid });
+      return res.status(503).json({ error: "Could not reach the account service. Please try again.", code: "shonchoy/unavailable" });
+    }
+  };
+  const ownOnly = async (req, res, next) => {
+    const uid = req.user.uid;
+    try {
+      if (await store.membershipOf(uid)) {
+        return res.status(403).json({ error: "Only the shop owner can do this.", code: "shonchoy/owner-only" });
+      }
+    } catch (error) {
+      captureServerError(error, { route: "staff:owner-check", status: 503, uid });
+      return res.status(503).json({ error: "Could not check staff access. Please try again.", code: "shonchoy/unavailable" });
+    }
+    return next();
+  };
+  app2.get(
+    "/api/v1/staff/me",
+    ...pre,
+    handle("/api/v1/staff/me", async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const uid = req.user.uid;
+      const email = normalizeEmail(req.user.email);
+      const [membership, invite] = await Promise.all([store.membershipOf(uid), store.inviteFor(email)]);
+      return {
+        uid,
+        session: membership ? { ownerId: membership.ownerId, role: "cashier" } : { ownerId: uid, role: "owner" },
+        businessName: membership ? await deps.businessNameOf(membership.ownerId) : null,
+        pendingInvite: invite && invite.ownerId !== uid && !membership ? { ownerId: invite.ownerId, businessName: invite.businessName, role: invite.role } : null
+      };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/accept",
+    ...pre,
+    handle("/api/v1/staff/accept", async (req) => {
+      const { ownerId } = z3.object({ ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).parse(req.body ?? {});
+      const user = req.user;
+      if (ownerId === user.uid) throw new StaffError("shonchoy/invalid-request", "You own this shop.", 400);
+      const member = await store.accept(user.uid, normalizeEmail(user.email), displayName(user), ownerId, now());
+      return { session: { ownerId, role: "cashier" }, member };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/decline",
+    ...pre,
+    handle("/api/v1/staff/decline", async (req) => {
+      await store.decline(normalizeEmail(req.user.email));
+      return { ok: true };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/leave",
+    ...pre,
+    handle("/api/v1/staff/leave", async (req) => {
+      const uid = req.user.uid;
+      const membership = await store.membershipOf(uid);
+      if (membership) {
+        await store.remove(membership.ownerId, uid, now());
+        resolver.forget(membership.ownerId, uid);
+      }
+      return { session: { ownerId: uid, role: "owner" } };
+    })
+  );
+  app2.get(
+    "/api/v1/staff",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff", async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return store.list(req.user.uid);
+    })
+  );
+  app2.post(
+    "/api/v1/staff/invites",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/invites", async (req) => {
+      const { email } = z3.object({ email: emailSchema }).parse(req.body ?? {});
+      const ownerId = req.user.uid;
+      if (email === normalizeEmail(req.user.email)) {
+        throw new StaffError("shonchoy/invalid-request", "You cannot invite yourself.", 400);
+      }
+      const invite = await store.invite(ownerId, email, (await deps.businessNameOf(ownerId)).slice(0, 120), now());
+      return { invite };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/invites/revoke",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/invites/revoke", async (req) => {
+      const { email } = z3.object({ email: emailSchema }).parse(req.body ?? {});
+      await store.revokeInvite(req.user.uid, email);
+      return { ok: true };
+    })
+  );
+  app2.post(
+    "/api/v1/staff/members/:uid/remove",
+    ...pre,
+    ownOnly,
+    handle("/api/v1/staff/members/:uid/remove", async (req) => {
+      const uid = z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/).parse(req.params.uid);
+      const ownerId = req.user.uid;
+      await store.remove(ownerId, uid, now());
+      resolver.forget(ownerId, uid);
+      return { ok: true };
+    })
+  );
+}
+
 // server/ledger/routes.ts
+var ownShop = (req, _res, next) => {
+  const user = req.user;
+  req.shop = {
+    ownerId: user.uid,
+    role: "owner",
+    actor: { uid: user.uid, role: "owner", name: "Owner" }
+  };
+  next();
+};
+var OWNER = ["owner"];
+var ANY_STAFF = ["owner", "cashier"];
 function requireVerifiedOwner2(req, res, next) {
   if (!req.user?.uid) {
     return res.status(401).json({
@@ -2677,7 +3041,7 @@ function mountLedgerRoutes(deps) {
     const started = Date.now();
     const authReq = req;
     try {
-      const body = await handler(authReq, res);
+      const body = await withActor(shopOf(req).actor, () => handler(authReq, res));
       if (res.headersSent) return;
       const replayed = body && typeof body === "object" && "replayed" in body ? Boolean(body.replayed) : false;
       log({
@@ -2710,28 +3074,35 @@ function mountLedgerRoutes(deps) {
       });
     }
   };
-  const gate = (limiter) => [requireAuth, requireVerifiedOwner2, limiter];
+  const resolveShop = deps.resolveShop ?? ownShop;
+  const gate = (limiter, roles = OWNER) => [
+    requireAuth,
+    requireVerifiedOwner2,
+    resolveShop,
+    requireRole(...roles),
+    limiter
+  ];
   app2.post(
     "/api/v1/ledger/sales",
-    ...gate(limiters.sale),
+    ...gate(limiters.sale, ANY_STAFF),
     wrap(
       "/api/v1/ledger/sales",
       (req) => req.body?.requestId,
       async (req) => {
         const body = saleBodySchema.parse(req.body);
-        return store.createSale(req.user.uid, body);
+        return store.createSale(shopOf(req).ownerId, body);
       }
     )
   );
   app2.post(
     "/api/v1/ledger/payments",
-    ...gate(limiters.payment),
+    ...gate(limiters.payment, ANY_STAFF),
     wrap(
       "/api/v1/ledger/payments",
       (req) => req.body?.transactionId,
       async (req) => {
         const body = paymentBodySchema.parse(req.body);
-        return store.recordPayment(req.user.uid, body);
+        return store.recordPayment(shopOf(req).ownerId, body);
       }
     )
   );
@@ -2744,7 +3115,7 @@ function mountLedgerRoutes(deps) {
       async (req) => {
         const body = cancelBodySchema.parse(req.body);
         const invoiceId = String(req.params.id || "");
-        return store.cancelInvoice(req.user.uid, { ...body, invoiceId });
+        return store.cancelInvoice(shopOf(req).ownerId, { ...body, invoiceId });
       }
     )
   );
@@ -2756,7 +3127,7 @@ function mountLedgerRoutes(deps) {
       (req) => req.body?.requestId,
       async (req) => {
         const body = stockAdjustBodySchema.parse(req.body);
-        return store.adjustStock(req.user.uid, body);
+        return store.adjustStock(shopOf(req).ownerId, body);
       }
     )
   );
@@ -2768,7 +3139,7 @@ function mountLedgerRoutes(deps) {
       (req) => req.body?.requestId,
       async (req) => {
         const body = createItemBodySchema.parse(req.body);
-        return store.createItem(req.user.uid, body);
+        return store.createItem(shopOf(req).ownerId, body);
       }
     )
   );
@@ -2780,7 +3151,7 @@ function mountLedgerRoutes(deps) {
       (req) => req.body?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveItem(req.user.uid, {
+        return store.archiveItem(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || "")
         });
@@ -2795,7 +3166,7 @@ function mountLedgerRoutes(deps) {
       (req) => req.body?.requestId,
       async (req) => {
         const body = archiveBodySchema.parse(req.body);
-        return store.archiveCustomer(req.user.uid, {
+        return store.archiveCustomer(shopOf(req).ownerId, {
           requestId: body.requestId,
           id: String(req.params.id || "")
         });
@@ -2804,14 +3175,14 @@ function mountLedgerRoutes(deps) {
   );
   app2.get(
     "/api/v1/ledger/reports/day-end",
-    ...gate(limiters.report),
+    ...gate(limiters.report, ANY_STAFF),
     wrap(
       "/api/v1/ledger/reports/day-end",
       () => void 0,
       async (req) => {
         const { day } = dayEndQuerySchema.parse(req.query);
         const { invoices, payments, creditNotes } = await store.dayEnd(
-          req.user.uid,
+          shopOf(req).ownerId,
           day
         );
         return buildDayEndReport(day, invoices, payments, creditNotes);
@@ -2824,7 +3195,7 @@ function mountLedgerRoutes(deps) {
     wrap(
       "/api/v1/ledger/reports/collections",
       () => void 0,
-      async (req) => store.collections(req.user.uid)
+      async (req) => store.collections(shopOf(req).ownerId)
     )
   );
 }
@@ -3042,9 +3413,25 @@ async function createApp(options = {}) {
     limiter: perOwner(6e4, 30, "legal", "fail-closed"),
     store: options.consentStore ?? createFirestoreConsentStore(boot.database)
   });
+  const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
+  const shopResolver = createShopResolver({ store: staffStore });
+  const businessNameOf = options.businessNameOf ?? (async (ownerId) => {
+    const snap = await boot.database.doc(`users/${ownerId}`).get();
+    const name = snap.get("businessName");
+    return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : "Shonchoy shop";
+  });
+  mountStaffRoutes({
+    app: app2,
+    requireAuth,
+    limiter: perOwner(6e4, 30, "staff", "fail-closed"),
+    store: staffStore,
+    resolver: shopResolver,
+    businessNameOf
+  });
   mountLedgerRoutes({
     app: app2,
     requireAuth,
+    resolveShop: shopResolver.middleware,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {

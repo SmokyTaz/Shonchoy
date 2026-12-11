@@ -15,10 +15,11 @@ import { formatBDT, TRANSLATIONS } from '../i18n';
 interface InventoryViewProps {
   locale: Locale;
   items: InventoryItem[];
-  onOpenAdd: () => void;
-  onEditItem: (item: InventoryItem) => void;
-  onAdjustQuantity: (item: InventoryItem, delta: number) => void;
-  onDeleteItem: (id: string) => void;
+  // Each is absent for cashiers: prices and stock counts are the owner's to change.
+  onOpenAdd?: () => void;
+  onEditItem?: (item: InventoryItem) => void;
+  onAdjustQuantity?: (item: InventoryItem, delta: number) => void;
+  onDeleteItem?: (id: string) => void;
   onCreateRestockTask?: (item: InventoryItem) => void;
 }
 
@@ -175,6 +176,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {t.clearFilters}
                 </button>
               )}
+              {onOpenAdd && (
               <button
                 type="button"
                 onClick={onOpenAdd}
@@ -182,6 +184,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               >
                 {t.addFirstItem}
               </button>
+              )}
             </div>
           </div>
         ) : (
@@ -214,6 +217,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
+                          {onAdjustQuantity && (
                           <button
                             type="button"
                             onClick={() => onAdjustQuantity(it, -1)}
@@ -223,9 +227,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             <Minus size={12} />
                           </button>
+                          )}
                           <span className="w-8 text-center font-mono tabular-nums font-medium text-slate-900">
                             {it.quantity}
                           </span>
+                          {onAdjustQuantity && (
                           <button
                             type="button"
                             onClick={() => onAdjustQuantity(it, 1)}
@@ -234,6 +240,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             <Plus size={12} />
                           </button>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
@@ -261,6 +268,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               {t.addRestockTask}
                             </button>
                           )}
+                          {onEditItem && (
                           <button
                             type="button"
                             onClick={() => onEditItem(it)}
@@ -269,6 +277,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             <Edit3 size={14} />
                           </button>
+                          )}
+                          {onDeleteItem && (
                           <button
                             type="button"
                             onClick={() => onDeleteItem(it.id)}
@@ -277,6 +287,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             <Trash2 size={14} />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>

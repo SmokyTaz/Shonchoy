@@ -5,6 +5,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 ## [Unreleased]
 
 ### Added
+- Staff logins (draft, fork): owners invite cashiers by email from Account; a cashier accepts the invite after signing in, can sell, take payments and see the day-end totals, and cannot cancel, change prices or stock, edit customers, export or change settings. Each sale records who made it and the invoice shows "Sold by". See [staff](docs/STAFF.md).
 - Terms, privacy and consent (draft, fork): `/privacy` and `/terms` in Bangla and English; a consent screen before the shop opens; each acceptance recorded once by the server per document version. Text stays marked as a draft until legal approval. See [legal](docs/LEGAL.md).
 - Security hardening (draft, fork): in-memory first-line rate limit that also bounds fail-open routes during a limiter outage; CSP violation reports to `/api/v1/csp-reports`; platform-set client IP for per-IP limits; API region pinned to `bom1`; weekly grouped Dependabot updates. CSP stays report-only until hosted sign-in is checked.
 - Observability (draft, fork): server and browser error reporting with optional Sentry, request ids, readiness check and a scheduled uptime check. See [observability](docs/OBSERVABILITY.md).

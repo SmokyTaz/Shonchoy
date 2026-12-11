@@ -31,4 +31,10 @@ This is a repository behavior summary, not a hosted security attestation. The [r
 
 - Owners must accept the current terms and privacy policy before the shop opens. The server records each acceptance once in `users/{uid}/legalConsents/{version}` with server time; clients can neither read nor write these records. See [legal](docs/LEGAL.md).
 
+## Staff logins
+
+- An owner can add up to 10 cashiers (members plus open invites). A cashier signs in with their own verified account and joins only by accepting an invite sent to that exact email address; the server keeps members in `users/{ownerId}/staff/{uid}`, memberships in `staffMemberships/{uid}` and invites in `staffInvites/{email}`, and clients can neither read nor write any of them.
+- Ledger calls name the shop in the `X-Shonchoy-Shop` header. The server accepts another owner's shop only when the caller has an active staff record there (cached for at most 30 seconds per instance; a removal on the same instance takes effect at once). Cashiers may record sales and payments and read the day-end report; cancelling, stock changes, item and customer changes, all-time collections and restore stay with the owner. Every sale, payment and audit event a cashier makes records `createdBy`, `createdByRole` and `createdByName`.
+- Firestore rules let an active cashier read the owner's profile, items, customers, invoices, payments and credit notes, and nothing else. Removing a cashier turns this off on the next read. See [staff](docs/STAFF.md).
+
 Use the [hosted release runbook](docs/HOSTED_RELEASE.md) to verify staging identities, database targeting, enabled scopes, exact release artifacts and rollback. Report suspected exposures privately; do not publish data or reproduction material in an open issue.

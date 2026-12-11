@@ -74,6 +74,9 @@ export interface Invoice {
   cancelledAt?: string;
   creditNoteNumber?: string;
   createdAt: string;
+  /** Set when a cashier made the sale (staff logins); absent for the owner's own sales. */
+  soldByName?: string;
+  soldByRole?: 'owner' | 'cashier';
 }
 
 export interface Payment {

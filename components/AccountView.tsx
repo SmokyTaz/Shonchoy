@@ -81,6 +81,8 @@ interface AccountViewProps {
   ) => Promise<void>;
   onOpenWorkspace: () => void;
   onSignOut: () => Promise<void>;
+  /** Owner's staff section (invite, revoke, remove cashiers). */
+  staffPanel?: React.ReactNode;
 }
 
 export const AccountView: React.FC<AccountViewProps> = ({
@@ -94,6 +96,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onUpdateProfile,
   onOpenWorkspace,
   onSignOut,
+  staffPanel,
 }) => {
   const t = TRANSLATIONS[locale];
   const theme = getAccentTheme(profile?.brandAccent);
@@ -861,6 +864,8 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </p>
         </div>
       </section>
+
+      {staffPanel}
 
       {/* Account & Backup Management */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">

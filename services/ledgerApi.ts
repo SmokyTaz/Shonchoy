@@ -9,6 +9,22 @@ export type LedgerApiError = Error & {
 
 const TIMEOUT_MS = 10_000;
 
+/** Header that names the shop a cashier works in (see server/staff.ts). */
+export const SHOP_HEADER = 'X-Shonchoy-Shop';
+let activeShopId: string | null = null;
+
+/**
+ * Set once the staff session is known. A cashier's sales and payments then go
+ * to the owner's shop; null (or the owner's own uid) means the caller's shop.
+ */
+export function bindLedgerShop(shopId: string | null): void {
+  activeShopId = shopId;
+}
+
+export function ledgerShopHeaders(): Record<string, string> {
+  return activeShopId ? { [SHOP_HEADER]: activeShopId } : {};
+}
+
 function apiError(
   code: string,
   message: string,
@@ -52,6 +68,7 @@ async function send<T>(
       method,
       headers: {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...ledgerShopHeaders(),
         Authorization: `Bearer ${idToken}`,
       },
       body: body ? JSON.stringify(body) : undefined,
