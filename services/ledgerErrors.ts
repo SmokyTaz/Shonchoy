@@ -9,6 +9,10 @@ type Message = (details: Details) => string;
 const taka = (value: unknown) => `৳${Number(value ?? 0).toFixed(2)}`;
 
 const MESSAGES: Record<string, { en: Message; bn: Message }> = {
+  'shonchoy/billing-expired': {
+    en: () => 'The Shonchoy subscription has ended, so the books are view-only. You can still see and download them. Paying restores full use.',
+    bn: () => 'সঞ্চয় সাবস্ক্রিপশনের মেয়াদ শেষ, তাই হিসাব এখন শুধু দেখা যাবে। সব হিসাব দেখা ও ডাউনলোড করা যাবে। পেমেন্ট করলে আবার সব চালু হবে।',
+  },
   'shonchoy/payment-exceeds-due': {
     en: (d) => `The payment is more than the ${taka(d?.due)} still due on this invoice.`,
     bn: (d) => `পেমেন্ট এই ইনভয়েসের বকেয়া ${taka(d?.due)} এর চেয়ে বেশি।`,

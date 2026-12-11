@@ -70,6 +70,10 @@ import { StaffGate } from './components/staff/StaffGate';
 import { StaffPanel } from './components/staff/StaffPanel';
 import { CashierAccount } from './components/staff/CashierAccount';
 import { SyncBadge } from './components/offline/SyncBadge';
+import { BillingBanner } from './components/billing/BillingBanner';
+import { BillingPanel } from './components/billing/BillingPanel';
+import { AdminBillingPanel } from './components/billing/AdminBillingPanel';
+import { createBillingClient, type BillingView } from './services/billingApi';
 import { useSaleOutbox } from './components/offline/useSaleOutbox';
 import { heldQuantities, outboxSaleFrom, shouldQueueOffline } from './services/saleOutbox';
 import { ledgerApi } from './services/ledgerApi';
@@ -236,6 +240,33 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
             : `${count} sales made offline are now in your books.`
       )
   );
+  const billing = useMemo(() => createBillingClient({ getIdToken: () => user.getIdToken() }), [user]);
+  const [billingView, setBillingView] = useState<BillingView | null>(null);
+  const [billingFailed, setBillingFailed] = useState(false);
+  const loadBilling = React.useCallback(async () => {
+    try {
+      setBillingView(await billing.get());
+      setBillingFailed(false);
+    } catch {
+      // Offline or the server is busy: keep what was shown, try again later.
+      setBillingFailed(true);
+    }
+  }, [billing]);
+  useEffect(() => {
+    void loadBilling();
+    const timer = window.setInterval(() => void loadBilling(), 15 * 60_000);
+    const onFocus = () => void loadBilling();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadBilling, shopId]);
+  const openBilling = () => {
+    setActiveView('account');
+    window.setTimeout(() => document.getElementById('billing')?.scrollIntoView({ block: 'start' }), 50);
+  };
+
   // Stock still on the shelf once this device's unsent sales are counted.
   const saleItems = useMemo(() => {
     const held = heldQuantities(saleOutbox.entries, shopId);
@@ -406,6 +437,7 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
         sale
       );
     } catch (err) {
+      if (errorCode(err) === 'shonchoy/billing-expired') void loadBilling();
       if (!serverLedgerEnabled() || !shouldQueueOffline(err)) throw err;
       const entry = saleOutbox.outbox.add(outboxSaleFrom(shopId, sale));
       setBannerNotice(
@@ -771,6 +803,8 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
             </div>
           )}
 
+          <BillingBanner locale={locale} view={billingView} onOpenBilling={isOwner ? openBilling : undefined} />
+
           {loading ? (
             <div className="space-y-6 animate-pulse">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -920,6 +954,17 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
                     onOpenWorkspace={() => setActiveView('workspace')}
                     onSignOut={handleSignOut}
                     staffPanel={can.manageStaff ? <StaffPanel locale={locale} staff={staff} /> : undefined}
+                    billingPanel={
+                      billingFailed && !billingView ? undefined : (
+                      <BillingPanel
+                        locale={locale}
+                        view={billingView}
+                        failed={billingFailed}
+                        onRetry={() => void loadBilling()}
+                        adminPanel={billingView?.admin ? <AdminBillingPanel locale={locale} billing={billing} /> : undefined}
+                      />
+                      )
+                    }
                   />
                 </Suspense>
               )}

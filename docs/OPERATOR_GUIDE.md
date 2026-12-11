@@ -40,3 +40,7 @@ Hosted Drive restore is not cleared for shop use. Follow the [protected restore 
 ## 6. Hosted rollback (operator)
 
 When a bad hosted deploy must be reversed: keep the previous Vercel artifact, redeploy that exact SHA only with Fahad’s OK, and confirm `/api/health` plus a synthetic Quick Sale. Do not redeploy Firebase rules or indexes as part of an app-only rollback. Staging TTL for `rateLimits.expiresAt` is a console step after the first approved staging ledger deploy — see [STAGING_FIREBASE.md](STAGING_FIREBASE.md).
+
+## 7. Record a subscription payment (operator)
+
+After a shop pays by bKash or Nagad and sends the TrxID, check the money arrived, then record it under Account → Shonchoy subscription → Operator. Only accounts listed in `SHONCHOY_ADMIN_UIDS` see that form. A shop whose trial or paid period has ended is view-only until then. Full steps: [billing](BILLING.md).

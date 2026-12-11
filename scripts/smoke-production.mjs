@@ -94,6 +94,8 @@ try {
   assert.equal(deniedConsent.status, 401);
   const deniedStaff = await fetch('http://127.0.0.1:' + port + '/api/v1/staff/me');
   assert.equal(deniedStaff.status, 401);
+  const deniedBilling = await fetch('http://127.0.0.1:' + port + '/api/v1/billing');
+  assert.equal(deniedBilling.status, 401);
   for (const route of ['/privacy', '/terms']) {
     const page = await fetch('http://127.0.0.1:' + port + route);
     assert.equal(page.status, 200);

@@ -46,3 +46,8 @@ Use the [hosted release runbook](docs/HOSTED_RELEASE.md) to verify staging ident
 - Stored entries are validated on read; a damaged or altered entry is ignored, not sent. The queue is capped at 200 per account.
 - Firestore's IndexedDB copy is enabled only in hosted builds and cleared on sign-out. Unsent sales stay on the device after sign-out (so they are not lost) and the person is warned first; they are readable by anyone with access to that browser profile, the same as the open app.
 
+## Billing
+
+- Trial and paid dates live in `users/{ownerId}/billing/current`, and recorded payments in `users/{ownerId}/billingEvents/{requestId}`. Firestore rules deny all browser access to both; only the server writes them.
+- Only accounts listed in `SHONCHOY_ADMIN_UIDS` can look up a shop or record a payment. A shop owner cannot extend their own subscription. Payment recording is idempotent by `requestId` and runs in a transaction.
+- Once an unpaid trial ends, or a paid period and 7 grace days end, the server refuses every ledger write (`402`) for the owner and every cashier. Reports, exports and backups stay open, so no shop loses access to its books. If billing cannot be read, writes are allowed and the error is reported. See [billing](docs/BILLING.md).

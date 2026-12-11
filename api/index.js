@@ -2580,86 +2580,87 @@ function mountLegalRoutes(deps) {
   });
 }
 
-// server/ledger/routes.ts
-import { ZodError } from "zod";
+// server/billing.ts
+import { z as z3 } from "zod";
 
-// server/ledger/schemas.ts
-import { z as z2 } from "zod";
-var id2 = z2.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
-var requestId = z2.string().trim().min(1).max(256);
-var paymentMethod = z2.enum(["cash", "bkash", "nagad"]);
-var money = z2.number().finite().gt(0).max(2e9);
-var nonNegInt = z2.number().int().min(0).max(1e7);
-var positiveInt = z2.number().int().positive().max(1e7);
-var saleBodySchema = z2.object({
-  requestId,
-  customerId: id2.optional(),
-  customerName: z2.string().trim().min(1).max(160),
-  customerPhone: z2.string().max(40).optional(),
-  customerEmail: z2.string().max(254).optional(),
-  customerAddress: z2.string().max(300).optional(),
-  items: z2.array(
-    z2.object({
-      itemId: id2,
-      quantity: positiveInt
-    })
-  ).min(1).max(50),
-  // Client vatRate is ignored; the server owns VAT (launch: always 0).
-  paid: z2.boolean(),
-  paymentMethod: paymentMethod.optional(),
-  transactionId: z2.string().max(64).optional(),
-  expectedTotal: money.optional()
-});
-var paymentBodySchema = z2.object({
-  invoiceId: id2,
-  method: paymentMethod,
-  transactionId: z2.string().trim().min(1).max(64),
-  amount: money
-});
-var cancelBodySchema = z2.object({
-  requestId,
-  reason: z2.string().trim().max(300).optional(),
-  refundMethod: paymentMethod.optional()
-});
-var stockCountSchema = z2.object({
-  requestId,
-  itemId: id2,
-  reason: z2.enum(["count", "opening"]),
-  expectedFrom: nonNegInt,
-  quantity: nonNegInt
-});
-var stockDeltaSchema = z2.object({
-  requestId,
-  itemId: id2,
-  reason: z2.enum(["damage", "received"]),
-  delta: z2.number().int().min(-1e7).max(1e7).refine((n) => n !== 0, {
-    message: "delta must be non-zero"
-  })
-});
-var stockAdjustBodySchema = z2.union([stockCountSchema, stockDeltaSchema]);
-var createItemBodySchema = z2.object({
-  requestId,
-  name: z2.string().trim().min(1).max(160),
-  sku: z2.string().trim().min(1).max(64),
-  category: z2.string().trim().max(80).optional(),
-  quantity: nonNegInt,
-  price: money,
-  lowStockThreshold: z2.number().int().min(1).max(1e6).optional().default(5)
-});
-var archiveBodySchema = z2.object({
-  requestId
-});
-var calendarDay = z2.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(
-  (value) => !Number.isNaN((/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).getTime()) && (/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).toISOString().slice(0, 10) === value,
-  "day must be a real calendar date"
-);
-var dayEndQuerySchema = z2.object({
-  day: calendarDay
-});
+// services/subscriptionBilling.ts
+var SHONCHOY_SUBSCRIPTION_MONTHLY_BDT = 500;
+var SHONCHOY_SUBSCRIPTION_YEARLY_BDT = 5e3;
+
+// domain/billing.ts
+var TRIAL_DAYS = 7;
+var GRACE_DAYS = 7;
+var DAY_MS = 864e5;
+var PLANS = {
+  monthly: {
+    id: "monthly",
+    months: 1,
+    priceBdt: SHONCHOY_SUBSCRIPTION_MONTHLY_BDT,
+    name: { en: "Monthly", bn: "\u09AE\u09BE\u09B8\u09BF\u0995" }
+  },
+  yearly: {
+    id: "yearly",
+    months: 12,
+    priceBdt: SHONCHOY_SUBSCRIPTION_YEARLY_BDT,
+    name: { en: "Yearly", bn: "\u09AC\u09BE\u09B0\u09CD\u09B7\u09BF\u0995" }
+  }
+};
+function isPlanId(value) {
+  return value === "monthly" || value === "yearly";
+}
+function time(iso2) {
+  const t = iso2 ? Date.parse(iso2) : NaN;
+  return Number.isFinite(t) ? t : 0;
+}
+function newBillingRecord(now) {
+  return {
+    plan: null,
+    trialEndsAt: new Date(now.getTime() + TRIAL_DAYS * DAY_MS).toISOString(),
+    paidUntil: null
+  };
+}
+function billingState(record, now) {
+  const at = now.getTime();
+  const trialEnd = time(record.trialEndsAt);
+  const paidEnd = time(record.paidUntil);
+  const everPaid = paidEnd > 0;
+  const periodEnd = Math.max(trialEnd, paidEnd);
+  const readOnlyAt = everPaid && paidEnd >= trialEnd ? paidEnd + GRACE_DAYS * DAY_MS : trialEnd;
+  let status;
+  if (paidEnd > at) status = "active";
+  else if (trialEnd > at) status = "trial";
+  else if (readOnlyAt > at) status = "grace";
+  else status = "read-only";
+  const until = status === "grace" ? readOnlyAt : periodEnd;
+  return {
+    status,
+    periodEndsAt: new Date(periodEnd).toISOString(),
+    readOnlyAt: new Date(readOnlyAt).toISOString(),
+    daysLeft: Math.max(0, Math.ceil((until - at) / DAY_MS)),
+    writable: status !== "read-only"
+  };
+}
+function addMonths(from, months) {
+  const result = new Date(from.getTime());
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+  result.setUTCDate(Math.min(day, lastDay));
+  return result;
+}
+function extendPaidUntil(record, months, now) {
+  const start = Math.max(now.getTime(), time(record.paidUntil), time(record.trialEndsAt));
+  return addMonths(new Date(start), months).toISOString();
+}
+function shopPaymentReference(ownerId) {
+  const clean = ownerId.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return `SH-${clean.slice(0, 8)}`;
+}
 
 // server/staff.ts
 import { FieldValue as FieldValue7 } from "firebase-admin/firestore";
-import { z as z3 } from "zod";
+import { z as z2 } from "zod";
 var MAX_STAFF_PER_SHOP = 10;
 var MEMBERSHIP_CACHE_MS = 3e4;
 var SHOP_HEADER = "x-shonchoy-shop";
@@ -2673,7 +2674,7 @@ var StaffError = class extends Error {
 function normalizeEmail(value) {
   return value.trim().toLowerCase();
 }
-var emailSchema = z3.string().trim().max(254).email().transform(normalizeEmail).refine((email) => !email.includes("/"));
+var emailSchema = z2.string().trim().max(254).email().transform(normalizeEmail).refine((email) => !email.includes("/"));
 function iso(value) {
   if (value && typeof value.toDate === "function") {
     return value.toDate().toISOString();
@@ -2866,7 +2867,7 @@ function mountStaffRoutes(deps) {
       if (error instanceof StaffError) {
         return res.status(error.status).json({ error: error.message, code: error.code });
       }
-      if (error instanceof z3.ZodError) {
+      if (error instanceof z2.ZodError) {
         return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
       }
       captureServerError(error, { route, status: 503, uid: req.user?.uid });
@@ -2905,7 +2906,7 @@ function mountStaffRoutes(deps) {
     "/api/v1/staff/accept",
     ...pre,
     handle("/api/v1/staff/accept", async (req) => {
-      const { ownerId } = z3.object({ ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).parse(req.body ?? {});
+      const { ownerId } = z2.object({ ownerId: z2.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).parse(req.body ?? {});
       const user = req.user;
       if (ownerId === user.uid) throw new StaffError("shonchoy/invalid-request", "You own this shop.", 400);
       const member = await store.accept(user.uid, normalizeEmail(user.email), displayName(user), ownerId, now());
@@ -2947,7 +2948,7 @@ function mountStaffRoutes(deps) {
     ...pre,
     ownOnly,
     handle("/api/v1/staff/invites", async (req) => {
-      const { email } = z3.object({ email: emailSchema }).parse(req.body ?? {});
+      const { email } = z2.object({ email: emailSchema }).parse(req.body ?? {});
       const ownerId = req.user.uid;
       if (email === normalizeEmail(req.user.email)) {
         throw new StaffError("shonchoy/invalid-request", "You cannot invite yourself.", 400);
@@ -2961,7 +2962,7 @@ function mountStaffRoutes(deps) {
     ...pre,
     ownOnly,
     handle("/api/v1/staff/invites/revoke", async (req) => {
-      const { email } = z3.object({ email: emailSchema }).parse(req.body ?? {});
+      const { email } = z2.object({ email: emailSchema }).parse(req.body ?? {});
       await store.revokeInvite(req.user.uid, email);
       return { ok: true };
     })
@@ -2971,7 +2972,7 @@ function mountStaffRoutes(deps) {
     ...pre,
     ownOnly,
     handle("/api/v1/staff/members/:uid/remove", async (req) => {
-      const uid = z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/).parse(req.params.uid);
+      const uid = z2.string().regex(/^[A-Za-z0-9_-]{1,128}$/).parse(req.params.uid);
       const ownerId = req.user.uid;
       await store.remove(ownerId, uid, now());
       resolver.forget(ownerId, uid);
@@ -2979,6 +2980,357 @@ function mountStaffRoutes(deps) {
     })
   );
 }
+
+// server/billing.ts
+var BILLING_CACHE_MS = 3e4;
+var HISTORY_LIMIT = 24;
+var PAYMENT_METHODS2 = ["bkash", "nagad", "bank", "cash", "card", "other"];
+var BillingError = class extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function toIso2(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : "";
+}
+function readRecord(data) {
+  return {
+    plan: isPlanId(data.plan) ? data.plan : null,
+    trialEndsAt: toIso2(data.trialEndsAt),
+    paidUntil: data.paidUntil ? toIso2(data.paidUntil) : null
+  };
+}
+function readEvent(id3, data) {
+  return {
+    id: id3,
+    kind: "payment",
+    plan: isPlanId(data.plan) ? data.plan : "monthly",
+    months: Number(data.months) || 0,
+    amount: Number(data.amount) || 0,
+    method: PAYMENT_METHODS2.includes(String(data.method)) ? data.method : "other",
+    reference: String(data.reference ?? ""),
+    paidUntil: toIso2(data.paidUntil),
+    recordedBy: String(data.recordedBy ?? ""),
+    recordedAt: toIso2(data.recordedAt)
+  };
+}
+function createFirestoreBillingStore(db) {
+  const recordRef = (ownerId) => db.collection("users").doc(ownerId).collection("billing").doc("current");
+  const eventsRef = (ownerId) => db.collection("users").doc(ownerId).collection("billingEvents");
+  const store = (record, now) => ({
+    plan: record.plan,
+    trialEndsAt: new Date(record.trialEndsAt),
+    paidUntil: record.paidUntil ? new Date(record.paidUntil) : null,
+    updatedAt: now
+  });
+  return {
+    async ensure(ownerId, now) {
+      const ref = recordRef(ownerId);
+      const snap = await ref.get();
+      if (snap.exists) return readRecord(snap.data());
+      return db.runTransaction(async (tx) => {
+        const again = await tx.get(ref);
+        if (again.exists) return readRecord(again.data());
+        const record = newBillingRecord(now);
+        tx.create(ref, { ...store(record, now), ownerId, createdAt: now });
+        return record;
+      });
+    },
+    async recordPayment(ownerId, input, now) {
+      const ref = recordRef(ownerId);
+      const eventRef = eventsRef(ownerId).doc(input.requestId);
+      return db.runTransaction(async (tx) => {
+        const [snap, prior] = await Promise.all([tx.get(ref), tx.get(eventRef)]);
+        const current = snap.exists ? readRecord(snap.data()) : newBillingRecord(now);
+        if (prior.exists) {
+          return { record: current, event: readEvent(prior.id, prior.data()), replayed: true };
+        }
+        const paidUntil = extendPaidUntil(current, input.months, now);
+        const record = { ...current, plan: input.plan, paidUntil };
+        const event = {
+          id: input.requestId,
+          kind: "payment",
+          plan: input.plan,
+          months: input.months,
+          amount: input.amount,
+          method: input.method,
+          reference: input.reference,
+          paidUntil,
+          recordedBy: input.recordedBy,
+          recordedAt: now.toISOString()
+        };
+        if (snap.exists) tx.update(ref, store(record, now));
+        else tx.create(ref, { ...store(record, now), ownerId, createdAt: now });
+        tx.create(eventRef, {
+          ...event,
+          paidUntil: new Date(paidUntil),
+          recordedAt: now,
+          ownerId
+        });
+        return { record, event, replayed: false };
+      });
+    },
+    async history(ownerId, limit) {
+      const snap = await eventsRef(ownerId).orderBy("recordedAt", "desc").limit(limit).get();
+      return snap.docs.map((d) => readEvent(d.id, d.data()));
+    }
+  };
+}
+function createBillingGuard(options) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const cacheMs = options.cacheMs ?? BILLING_CACHE_MS;
+  const cache = /* @__PURE__ */ new Map();
+  async function record(ownerId) {
+    const hit = cache.get(ownerId);
+    const at = now().getTime();
+    if (hit && hit.until > at) return hit.record;
+    const fresh = await options.store.ensure(ownerId, now());
+    if (cache.size > 5e3) cache.clear();
+    cache.set(ownerId, { record: fresh, until: at + cacheMs });
+    return fresh;
+  }
+  return {
+    record,
+    async state(ownerId) {
+      const r = await record(ownerId);
+      return { record: r, state: billingState(r, now()) };
+    },
+    forget(ownerId) {
+      cache.delete(ownerId);
+    },
+    /**
+     * Ledger writes stop once the trial, or a paid period and its grace days,
+     * have ended. Runs after the shop is resolved, so a cashier is checked
+     * against the owner's subscription. If billing cannot be read, the write
+     * goes ahead: a billing outage must never stop a shop from trading.
+     */
+    requireWritable: (async (req, res, next) => {
+      let ownerId = "";
+      try {
+        ownerId = shopOf(req).ownerId;
+        const r = await record(ownerId);
+        const s = billingState(r, now());
+        if (!s.writable) {
+          return res.status(402).json({
+            error: "The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.",
+            code: "shonchoy/billing-expired",
+            details: { readOnlyAt: s.readOnlyAt }
+          });
+        }
+      } catch (error) {
+        captureServerError(error, { route: "billing-guard", status: 200, uid: ownerId || void 0 });
+      }
+      return next();
+    })
+  };
+}
+function billingConfigFromEnv(env) {
+  return {
+    adminUids: new Set(
+      (env.SHONCHOY_ADMIN_UIDS ?? "").split(",").map((uid) => uid.trim()).filter((uid) => /^[A-Za-z0-9_-]{1,128}$/.test(uid))
+    )
+  };
+}
+var paymentSchema = z3.object({
+  ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  requestId: z3.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+  plan: z3.enum(["monthly", "yearly"]),
+  /** How many months (monthly) or years (yearly) this payment covers. */
+  periods: z3.number().int().min(1).max(12),
+  amount: z3.number().nonnegative().max(1e6),
+  method: z3.enum(PAYMENT_METHODS2),
+  reference: z3.string().trim().max(80)
+}).strict();
+var lookupSchema = z3.union([
+  z3.object({ email: z3.string().trim().toLowerCase().email().max(254) }).strict(),
+  z3.object({ ownerId: z3.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict()
+]);
+function mountBillingRoutes(deps) {
+  const { app: app2, requireAuth, resolveShop, limiter, store, guard, config } = deps;
+  const now = deps.now ?? (() => /* @__PURE__ */ new Date());
+  const verified = (req, res, next) => {
+    const user = req.user;
+    if (!user?.uid) return res.status(401).json({ error: "Unauthorized", code: "shonchoy/unauthorized" });
+    if (!user.email_verified) {
+      return res.status(403).json({ error: "A verified account is required.", code: "shonchoy/forbidden" });
+    }
+    return next();
+  };
+  const isAdmin = (req) => config.adminUids.has(req.user?.uid ?? "");
+  const adminOnly = (req, res, next) => isAdmin(req) ? next() : res.status(403).json({ error: "Only the Shonchoy operator can do this.", code: "shonchoy/admin-only" });
+  const fail = (res, error, route, uid) => {
+    if (error instanceof z3.ZodError) {
+      return res.status(400).json({ error: "Invalid request.", code: "shonchoy/invalid-request" });
+    }
+    if (error instanceof BillingError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    captureServerError(error, { route, status: 503, uid });
+    return res.status(503).json({ error: "Billing is unavailable. Try again.", code: "shonchoy/unavailable" });
+  };
+  const plans = () => Object.keys(PLANS).map((id3) => ({
+    id: id3,
+    months: PLANS[id3].months,
+    priceBdt: PLANS[id3].priceBdt
+  }));
+  const view = async (ownerId, full) => {
+    const { record, state } = await guard.state(ownerId);
+    const base = {
+      plan: record.plan,
+      ...state,
+      trialEndsAt: record.trialEndsAt,
+      paidUntil: record.paidUntil
+    };
+    if (!full) return base;
+    return {
+      ...base,
+      reference: shopPaymentReference(ownerId),
+      plans: plans(),
+      history: await store.history(ownerId, HISTORY_LIMIT)
+    };
+  };
+  app2.get("/api/v1/billing", requireAuth, verified, resolveShop, limiter, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const shop = shopOf(req);
+    try {
+      return res.json({
+        role: shop.role,
+        admin: isAdmin(req),
+        ...await view(shop.ownerId, shop.role === "owner")
+      });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing", shop.ownerId);
+    }
+  });
+  app2.post("/api/v1/billing/admin/lookup", requireAuth, verified, adminOnly, limiter, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const query = lookupSchema.parse(req.body);
+      const owner = await deps.findOwner(query);
+      if (!owner) {
+        return res.status(404).json({ error: "No Shonchoy account matches.", code: "shonchoy/shop-not-found" });
+      }
+      return res.json({
+        ownerId: owner.uid,
+        email: owner.email,
+        businessName: await deps.businessNameOf(owner.uid),
+        ...await view(owner.uid, true)
+      });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing/admin/lookup", req.user?.uid);
+    }
+  });
+  app2.post("/api/v1/billing/admin/payments", requireAuth, verified, adminOnly, limiter, async (req, res) => {
+    const admin = req.user;
+    try {
+      const body = paymentSchema.parse(req.body);
+      const owner = await deps.findOwner({ ownerId: body.ownerId });
+      if (!owner) {
+        return res.status(404).json({ error: "No Shonchoy account matches.", code: "shonchoy/shop-not-found" });
+      }
+      const result = await store.recordPayment(
+        body.ownerId,
+        {
+          requestId: body.requestId,
+          plan: body.plan,
+          months: PLANS[body.plan].months * body.periods,
+          amount: body.amount,
+          method: body.method,
+          reference: body.reference,
+          recordedBy: admin.email || admin.uid
+        },
+        now()
+      );
+      guard.forget(body.ownerId);
+      return res.json({ replayed: result.replayed, event: result.event, ...await view(body.ownerId, true) });
+    } catch (error) {
+      return fail(res, error, "/api/v1/billing/admin/payments", admin.uid);
+    }
+  });
+}
+
+// server/ledger/routes.ts
+import { ZodError } from "zod";
+
+// server/ledger/schemas.ts
+import { z as z4 } from "zod";
+var id2 = z4.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+var requestId = z4.string().trim().min(1).max(256);
+var paymentMethod = z4.enum(["cash", "bkash", "nagad"]);
+var money = z4.number().finite().gt(0).max(2e9);
+var nonNegInt = z4.number().int().min(0).max(1e7);
+var positiveInt = z4.number().int().positive().max(1e7);
+var saleBodySchema = z4.object({
+  requestId,
+  customerId: id2.optional(),
+  customerName: z4.string().trim().min(1).max(160),
+  customerPhone: z4.string().max(40).optional(),
+  customerEmail: z4.string().max(254).optional(),
+  customerAddress: z4.string().max(300).optional(),
+  items: z4.array(
+    z4.object({
+      itemId: id2,
+      quantity: positiveInt
+    })
+  ).min(1).max(50),
+  // Client vatRate is ignored; the server owns VAT (launch: always 0).
+  paid: z4.boolean(),
+  paymentMethod: paymentMethod.optional(),
+  transactionId: z4.string().max(64).optional(),
+  expectedTotal: money.optional()
+});
+var paymentBodySchema = z4.object({
+  invoiceId: id2,
+  method: paymentMethod,
+  transactionId: z4.string().trim().min(1).max(64),
+  amount: money
+});
+var cancelBodySchema = z4.object({
+  requestId,
+  reason: z4.string().trim().max(300).optional(),
+  refundMethod: paymentMethod.optional()
+});
+var stockCountSchema = z4.object({
+  requestId,
+  itemId: id2,
+  reason: z4.enum(["count", "opening"]),
+  expectedFrom: nonNegInt,
+  quantity: nonNegInt
+});
+var stockDeltaSchema = z4.object({
+  requestId,
+  itemId: id2,
+  reason: z4.enum(["damage", "received"]),
+  delta: z4.number().int().min(-1e7).max(1e7).refine((n) => n !== 0, {
+    message: "delta must be non-zero"
+  })
+});
+var stockAdjustBodySchema = z4.union([stockCountSchema, stockDeltaSchema]);
+var createItemBodySchema = z4.object({
+  requestId,
+  name: z4.string().trim().min(1).max(160),
+  sku: z4.string().trim().min(1).max(64),
+  category: z4.string().trim().max(80).optional(),
+  quantity: nonNegInt,
+  price: money,
+  lowStockThreshold: z4.number().int().min(1).max(1e6).optional().default(5)
+});
+var archiveBodySchema = z4.object({
+  requestId
+});
+var calendarDay = z4.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(
+  (value) => !Number.isNaN((/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).getTime()) && (/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).toISOString().slice(0, 10) === value,
+  "day must be a real calendar date"
+);
+var dayEndQuerySchema = z4.object({
+  day: calendarDay
+});
 
 // server/ledger/routes.ts
 var ownShop = (req, _res, next) => {
@@ -3082,9 +3434,14 @@ function mountLedgerRoutes(deps) {
     requireRole(...roles),
     limiter
   ];
+  const writeGate = deps.writeGate ? [deps.writeGate] : [];
+  const writing = (limiter, roles = OWNER) => [
+    ...gate(limiter, roles),
+    ...writeGate
+  ];
   app2.post(
     "/api/v1/ledger/sales",
-    ...gate(limiters.sale, ANY_STAFF),
+    ...writing(limiters.sale, ANY_STAFF),
     wrap(
       "/api/v1/ledger/sales",
       (req) => req.body?.requestId,
@@ -3096,7 +3453,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/payments",
-    ...gate(limiters.payment, ANY_STAFF),
+    ...writing(limiters.payment, ANY_STAFF),
     wrap(
       "/api/v1/ledger/payments",
       (req) => req.body?.transactionId,
@@ -3108,7 +3465,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/invoices/:id/cancel",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/invoices/:id/cancel",
       (req) => req.body?.requestId,
@@ -3121,7 +3478,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/stock-adjustments",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/stock-adjustments",
       (req) => req.body?.requestId,
@@ -3133,7 +3490,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/items",
-    ...gate(limiters.itemCreate),
+    ...writing(limiters.itemCreate),
     wrap(
       "/api/v1/ledger/items",
       (req) => req.body?.requestId,
@@ -3145,7 +3502,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/items/:id/archive",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/items/:id/archive",
       (req) => req.body?.requestId,
@@ -3160,7 +3517,7 @@ function mountLedgerRoutes(deps) {
   );
   app2.post(
     "/api/v1/ledger/customers/:id/archive",
-    ...gate(limiters.correction),
+    ...writing(limiters.correction),
     wrap(
       "/api/v1/ledger/customers/:id/archive",
       (req) => req.body?.requestId,
@@ -3420,6 +3777,27 @@ async function createApp(options = {}) {
     const name = snap.get("businessName");
     return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : "Shonchoy shop";
   });
+  const billingStore = options.billingStore ?? createFirestoreBillingStore(boot.database);
+  const billingGuard = createBillingGuard({ store: billingStore });
+  mountBillingRoutes({
+    app: app2,
+    requireAuth,
+    resolveShop: shopResolver.middleware,
+    limiter: perOwner(6e4, 30, "billing", "fail-closed"),
+    store: billingStore,
+    guard: billingGuard,
+    config: billingConfigFromEnv(env),
+    businessNameOf,
+    findOwner: options.findOwner ?? (async ({ email, ownerId }) => {
+      try {
+        const user = email ? await boot.adminAuth.getUserByEmail(email) : await boot.adminAuth.getUser(String(ownerId));
+        return { uid: user.uid, email: user.email ?? "" };
+      } catch (error) {
+        if (error.code === "auth/user-not-found") return null;
+        throw error;
+      }
+    })
+  });
   mountStaffRoutes({
     app: app2,
     requireAuth,
@@ -3432,6 +3810,7 @@ async function createApp(options = {}) {
     app: app2,
     requireAuth,
     resolveShop: shopResolver.middleware,
+    writeGate: billingGuard.requireWritable,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {
