@@ -35,7 +35,8 @@ interface OverviewViewProps {
   forecast: ForecastPoint[];
   onNavigate: (view: ActiveView) => void;
   onSelectInvoice: (invoice: Invoice) => void;
-  onQuickRestock: (item: InventoryItem) => void;
+  /** Absent for cashiers: stock counts are the owner's to change. */
+  onQuickRestock?: (item: InventoryItem) => void;
   onCreateRestockTask?: (item: InventoryItem) => void;
 }
 
@@ -291,6 +292,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         {t.addRestockTask}
                       </button>
                     )}
+                    {onQuickRestock && (
                     <button
                       type="button"
                       onClick={() => onQuickRestock(it)}
@@ -302,6 +304,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     >
                       {t.quickRestock10}
                     </button>
+                    )}
                   </div>
                 </div>
               );

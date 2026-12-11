@@ -20,7 +20,10 @@ interface InvoicesViewProps {
   payments: Payment[];
   onOpenCreate: () => void;
   onSelectInvoice: (invoice: Invoice) => void;
-  onCancelInvoice: (id: string) => void;
+  /** Absent for cashiers: only the owner cancels an invoice. */
+  onCancelInvoice?: (id: string) => void;
+  /** False for cashiers: exporting the book is the owner's call. */
+  canExport?: boolean;
 }
 
 export const InvoicesView: React.FC<InvoicesViewProps> = ({
@@ -30,6 +33,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   onOpenCreate,
   onSelectInvoice,
   onCancelInvoice,
+  canExport = true,
 }) => {
   const t = TRANSLATIONS[locale];
   const [search, setSearch] = useState('');
@@ -236,6 +240,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
               ))}
             </div>
 
+            {canExport && (
             <button
               type="button"
               onClick={handleDownloadCsv}
@@ -244,6 +249,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             >
               <Download size={14} /> {t.downloadCsv}
             </button>
+            )}
 
           </div>
         </div>
@@ -441,7 +447,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                         >
                           <Eye size={15} />
                         </button>
-                        {!inv.cancelled && (
+                        {!inv.cancelled && onCancelInvoice && (
                           <button
                             type="button"
                             onClick={() => onCancelInvoice(inv.id)}

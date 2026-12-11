@@ -33,6 +33,12 @@ import { createLedgerLogger } from './ledger/log.ts';
 import { createFirestoreConsentStore, mountLegalRoutes, type ConsentStore } from './legal.ts';
 import { mountLedgerRoutes } from './ledger/routes.ts';
 import {
+  createFirestoreStaffStore,
+  createShopResolver,
+  mountStaffRoutes,
+  type StaffStore,
+} from './staff.ts';
+import {
   captureServerError,
   clientErrorIntake,
   cspReportIntake,
@@ -60,6 +66,10 @@ export type CreateAppOptions = {
   errorReporter?: ErrorReporter;
   /** Override where legal acceptances are kept (tests). Defaults to Firestore. */
   consentStore?: ConsentStore;
+  /** Override where staff and invites are kept (tests). Defaults to Firestore. */
+  staffStore?: StaffStore;
+  /** Override how a shop's display name is looked up for invites (tests). */
+  businessNameOf?: (ownerId: string) => Promise<string>;
 };
 
 function sanitizeText(value: unknown, maxLen = 200): string {
@@ -333,9 +343,28 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     store: options.consentStore ?? createFirestoreConsentStore(boot.database),
   });
 
+  const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
+  const shopResolver = createShopResolver({ store: staffStore });
+  const businessNameOf =
+    options.businessNameOf ??
+    (async (ownerId: string) => {
+      const snap = await boot.database.doc(`users/${ownerId}`).get();
+      const name = snap.get('businessName');
+      return typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : 'Shonchoy shop';
+    });
+  mountStaffRoutes({
+    app,
+    requireAuth,
+    limiter: perOwner(60_000, 30, 'staff', 'fail-closed'),
+    store: staffStore,
+    resolver: shopResolver,
+    businessNameOf,
+  });
+
   mountLedgerRoutes({
     app,
     requireAuth,
+    resolveShop: shopResolver.middleware,
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {
