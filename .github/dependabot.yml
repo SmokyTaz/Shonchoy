@@ -1,6 +1,5 @@
-# Weekly dependency update PRs. Updates are grouped so review stays small;
-# every PR still has to pass the full engineering workflow before a maintainer
-# merges it. Security updates are raised as soon as GitHub publishes them.
+# Weekly dependency update PRs. Every update must pass the repository's required
+# engineering checks and receive maintainer review before merging.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -18,7 +17,8 @@ updates:
       development-minor-and-patch:
         dependency-type: development
         update-types: [minor, patch]
-    labels: [dependencies]
+    labels:
+      - dependencies
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -28,5 +28,7 @@ updates:
       timezone: Asia/Dhaka
     groups:
       actions:
-        patterns: ["*"]
-    labels: [dependencies]
+        patterns:
+          - "*"
+    labels:
+      - dependencies

@@ -1,6 +1,5 @@
 import { actorFields } from './actor.ts';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
-import { collectedTaka, duePoisha } from '../../domain/invoiceMath.ts';
 import { fromPoisha, toPoisha } from '../../domain/money.ts';
 import {
   normalizeTransactionId,
@@ -8,7 +7,7 @@ import {
 } from '../../domain/ledgerKeys.ts';
 import { fingerprint, makeId } from './recordHelpers.ts';
 import { LedgerError } from './errors.ts';
-import { requireOwnerDoc, writeAudit } from './txHelpers.ts';
+import { requireOwnerDoc, validatePersistedInvoiceState, writeAudit } from './txHelpers.ts';
 import type { PaymentInput, PaymentResult } from './types.ts';
 
 export async function recordPayment(
@@ -20,8 +19,19 @@ export async function recordPayment(
   if (!cleanTxn) {
     throw new LedgerError('shonchoy/invalid-request', 'Transaction ID is required.', 400);
   }
+  if (
+    typeof input.amount !== 'number' ||
+    !Number.isFinite(input.amount) ||
+    !['bkash', 'nagad', 'cash'].includes(input.method)
+  ) {
+    throw new LedgerError(
+      'shonchoy/invalid-request',
+      'A valid positive payment amount and method are required.',
+      400
+    );
+  }
   const amountPoisha = toPoisha(input.amount);
-  if (amountPoisha <= 0) {
+  if (!Number.isSafeInteger(amountPoisha) || amountPoisha <= 0 || amountPoisha > toPoisha(2_000_000_000)) {
     throw new LedgerError(
       'shonchoy/invalid-request',
       'Enter a positive payment amount.',
@@ -83,7 +93,8 @@ export async function recordPayment(
         409
       );
     }
-    const remaining = duePoisha(Number(invoice.total || 0), collectedTaka(invoice));
+    const financial = await validatePersistedInvoiceState(tx, db, uid, input.invoiceId, invoice);
+    const remaining = financial.totalPoisha - financial.collectedPoisha;
     if (amountPoisha > remaining) {
       throw new LedgerError(
         'shonchoy/payment-exceeds-due',
@@ -92,9 +103,9 @@ export async function recordPayment(
         { due: fromPoisha(remaining) }
       );
     }
-    const amountPaidPoisha = toPoisha(collectedTaka(invoice)) + amountPoisha;
+    const amountPaidPoisha = financial.collectedPoisha + amountPoisha;
     const amountPaid = fromPoisha(amountPaidPoisha);
-    const paid = amountPaidPoisha >= toPoisha(Number(invoice.total || 0));
+    const paid = amountPaidPoisha === financial.totalPoisha;
 
     tx.update(invoiceRef, {
       amountPaid,
