@@ -4218,7 +4218,7 @@ async function createApp(options = {}) {
   mountLegalRoutes({
     app: app2,
     requireAuth,
-    limiter: perOwner(6e4, 30, "legal", "fail-closed"),
+    limiter: perOwner(6e4, 30, "legal", "fail-open"),
     store: options.consentStore ?? createFirestoreConsentStore(boot.database)
   });
   const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
@@ -4234,7 +4234,7 @@ async function createApp(options = {}) {
     app: app2,
     requireAuth,
     resolveShop: shopResolver.middleware,
-    limiter: perOwner(6e4, 30, "billing", "fail-closed"),
+    limiter: perOwner(6e4, 30, "billing", "fail-open"),
     store: billingStore,
     guard: billingGuard,
     config: billingConfigFromEnv(env),
@@ -4252,7 +4252,7 @@ async function createApp(options = {}) {
   mountStaffRoutes({
     app: app2,
     requireAuth,
-    limiter: perOwner(6e4, 30, "staff", "fail-closed"),
+    limiter: perOwner(6e4, 30, "staff", "fail-open"),
     store: staffStore,
     resolver: shopResolver,
     businessNameOf

@@ -349,10 +349,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
 
   app.use(express.json({ limit: '100kb' }));
 
+  // Consent, billing status and staff membership gate opening the shop, so their
+  // limiters fail open (still capped per instance by the local counter): a cold
+  // or slow limiter store must never keep an owner or cashier out of the till.
   mountLegalRoutes({
     app,
     requireAuth,
-    limiter: perOwner(60_000, 30, 'legal', 'fail-closed'),
+    limiter: perOwner(60_000, 30, 'legal', 'fail-open'),
     store: options.consentStore ?? createFirestoreConsentStore(boot.database),
   });
 
@@ -371,7 +374,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     app,
     requireAuth,
     resolveShop: shopResolver.middleware,
-    limiter: perOwner(60_000, 30, 'billing', 'fail-closed'),
+    limiter: perOwner(60_000, 30, 'billing', 'fail-open'),
     store: billingStore,
     guard: billingGuard,
     config: billingConfigFromEnv(env),
@@ -394,7 +397,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
   mountStaffRoutes({
     app,
     requireAuth,
-    limiter: perOwner(60_000, 30, 'staff', 'fail-closed'),
+    limiter: perOwner(60_000, 30, 'staff', 'fail-open'),
     store: staffStore,
     resolver: shopResolver,
     businessNameOf,
