@@ -20,8 +20,11 @@ interface InvoicesViewProps {
   payments: Payment[];
   onOpenCreate: () => void;
   onSelectInvoice: (invoice: Invoice) => void;
-  /** Absent for cashiers: only the owner cancels an invoice. */
-  onCancelInvoice?: (id: string) => void;
+  /**
+   * Opens the cancel confirmation dialog: invoices are cancelled with a credit
+   * note, never deleted. Absent for cashiers: only the owner cancels.
+   */
+  onCancelInvoice?: (invoice: Invoice) => void;
   /** False for cashiers: exporting the book is the owner's call. */
   canExport?: boolean;
 }
@@ -450,8 +453,9 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                         {!inv.cancelled && onCancelInvoice && (
                           <button
                             type="button"
-                            onClick={() => onCancelInvoice(inv.id)}
-                            title={t.cancel}
+                            onClick={() => onCancelInvoice(inv)}
+                            title={locale === 'bn' ? 'ইনভয়েস বাতিল করুন' : 'Cancel invoice'}
+                            aria-label={`${locale === 'bn' ? 'ইনভয়েস বাতিল করুন' : 'Cancel invoice'} ${inv.invoiceNumber}`}
                             className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-slate-100"
                           >
                             <Ban size={15} />

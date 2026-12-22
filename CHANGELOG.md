@@ -5,6 +5,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 ## [Unreleased]
 
 ### Added
+- Synced the fork with upstream `main` at `58859bf` (22 Dec 2026): VAT default zero, stock count compare-and-set, cancel confirmation dialog, forbid archived customer create, rate-limit store timeout, offline invariants `--file`, finance fail-closed fixes. Conflicts with the fork's staff, offline, rate-limit and ledger-index work resolved keeping both sides; see the sync pull request.
 - Final terms and privacy (fork): refunds, data after an account closes, limits of liability, and law and disputes added in Bangla and English; the draft notice is removed and `LEGAL_VERSION` is `2026-12-11`, so every owner accepts the final text once. Approved by the team, not reviewed by a lawyer. The launch decisions are recorded in the runbook, and [Fahad's handover](docs/FAHAD_HANDOVER.md) lists the hosted steps that are his. See [legal](docs/LEGAL.md).
 - Bangla owner guide (draft, fork): sign-in and consent, items, Quick Sale and invoices, dues, receipts and WhatsApp, cancelling, cashiers, working offline, day-end, backups, the subscription and safety, written for shop owners and cashiers. See [owner guide](docs/OWNER_GUIDE_BN.md).
 - Launch runbook for 1 January 2027 (draft, fork): dated plan from merge to launch day, every environment variable by name and environment, Firebase steps, a staging rehearsal table for consent, staff, offline sales, billing and receipts, the production deploy and CSP switch, and rollback. The staging smoke now also checks that billing needs sign-in. See [launch runbook](docs/LAUNCH_RUNBOOK.md).
@@ -28,7 +29,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 - Repeatable pilot gates 1-4 as an emulator test, with historical evidence kept separate from current results ([#13](https://github.com/FahadIbrahim93/Shonchoy/pull/13), 2026-12-05).
 
 ### Changed
-- Faster sales and item creation on large shops (fork): a sale now reads only the matching customers and one invoice number instead of the whole shop, and a new item checks one SKU key. Existing shops are indexed once on their next sale or new item. Deploy `firestore.rules` with this app version.
+- Faster sales and item creation on large shops (fork): a sale now reads only the matching customers instead of the whole customer list, and a new item checks one SKU key. (Since the 22 Dec sync with upstream, a sale reads the shop's invoice numbers again, so a stale or sparse counter can never reuse or skip back to an old number.) Existing shops are indexed once on their next sale or new item. Deploy `firestore.rules` with this app version.
 - Counter, mobile navigation, accessibility and day-end report polish ([#22](https://github.com/FahadIbrahim93/Shonchoy/pull/22), 2026-12-05).
 - Main documentation and release gates refreshed, with operator and hosted-release runbooks ([#23](https://github.com/FahadIbrahim93/Shonchoy/pull/23), 2026-12-05).
 - Concise pilot handoff section added to the README ([#17](https://github.com/FahadIbrahim93/Shonchoy/pull/17), 2026-12-04).
@@ -36,6 +37,7 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 - Pilot stock-gate test isolates emulator transport failures ([#19](https://github.com/FahadIbrahim93/Shonchoy/pull/19), merged into the #13 branch, landed on `main` with #13).
 
 ### Fixed
+- VAT mismatch (A1): new shops now start at **0% VAT** in the profile defaults, onboarding and Business & Account settings (was 5%). Shops that already saved a Default VAT Rate keep it. The detailed invoice form no longer starts from the Settings rate (5% fallback) or lets a per-invoice VAT be typed: it shows the launch rate the server stores (0%, `server/ledger/sale.ts`) as a read-only value, quotes with the shared `domain/invoiceMath.ts`, and sends `expectedTotal` like Quick Sale, so a stale total is refused with 409 instead of saving a different total. Quick Sale's own fallback rate is 0% and it uses the same shared math. Not merged, not deployed.
 - `smoke:staging` no longer false-fails on SPA security headers: Express owns `/api/*` (`serveSpa:false`); headers asserted on `/api/health`. `vercel.json` also mirrors report-only SPA headers for static HTML.
 - Override `jose@4.15.9` so `jwks-rsa` (via `firebase-admin`) can `require()` it on Vercel Node 24 (`ERR_REQUIRE_ESM` crashed `/api/health` after the API bundle landed).
 - Commit bundled `api/index.js` so Vercel `functions` pattern matches (CLI deploy of #50 tip failed with `unused_function` when the file was gitignored).

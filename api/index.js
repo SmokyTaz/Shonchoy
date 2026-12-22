@@ -267,6 +267,52 @@ function resolveStagingRuntime(target, env, readBuildMarker) {
 // server/restoreLedger.ts
 import { createHash } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
+
+// domain/money.ts
+function toPoisha(taka) {
+  return Math.round(Number(taka) * 100);
+}
+function fromPoisha(poisha) {
+  return Number(poisha) / 100;
+}
+
+// domain/invoiceMath.ts
+function normalizeVatRate(vatRate) {
+  const num = Number(vatRate);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(Math.min(100, Math.max(0, num)) * 100) / 100;
+}
+function lineTotalPoisha(quantity, unitPriceTaka) {
+  const qty = Math.trunc(quantity);
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  return qty * toPoisha(unitPriceTaka);
+}
+function computeInvoiceTotals(lines, vatRatePercent = 0) {
+  const subtotalPoisha = lines.reduce(
+    (sum2, line) => sum2 + lineTotalPoisha(line.quantity, line.price),
+    0
+  );
+  const vatRate = normalizeVatRate(vatRatePercent);
+  const subtotal = fromPoisha(subtotalPoisha);
+  const vat = Math.round(subtotal * (vatRate / 100) * 100) / 100;
+  const vatPoisha = toPoisha(vat);
+  const totalPoisha = subtotalPoisha + vatPoisha;
+  return {
+    subtotalPoisha,
+    vatPoisha,
+    totalPoisha,
+    subtotal,
+    vat,
+    vatRate,
+    total: fromPoisha(totalPoisha)
+  };
+}
+function collectedTaka(invoice2) {
+  if (typeof invoice2.amountPaid === "number") return invoice2.amountPaid;
+  return invoice2.paid ? Number(invoice2.total || 0) : 0;
+}
+
+// server/restoreLedger.ts
 import { z } from "zod";
 var id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 var text = (max) => z.string().min(1).max(max);
@@ -278,6 +324,13 @@ var actor = {
   createdByRole: z.enum(["owner", "cashier"]).optional(),
   createdByName: z.string().max(80).optional()
 };
+var invoiceLine = z.object({
+  itemId: id,
+  name: text(160),
+  sku: text(64),
+  quantity: z.int().positive().max(1e7),
+  price: amount.positive()
+});
 var item = z.object({
   id,
   name: text(160),
@@ -311,7 +364,7 @@ var invoice = z.object({
   customerName: text(160),
   customerPhone: z.string().max(40).default(""),
   customerAddress: z.string().max(300).default(""),
-  items: z.array(z.object({ itemId: id, name: text(160), sku: text(64), quantity: z.int().positive(), price: amount })).min(1).max(50),
+  items: z.array(invoiceLine).min(1).max(50),
   subtotal: amount,
   vatRate: z.number().min(0).max(100),
   vat: amount,
@@ -350,6 +403,7 @@ var creditNote = z.object({
   collected: amount,
   refundMethod: z.union([method, z.null()]).optional(),
   reason: z.string().max(300).optional(),
+  lines: z.array(invoiceLine).min(1).max(50).optional(),
   createdAt: date
 });
 var backup = z.object({
@@ -365,6 +419,107 @@ var backup = z.object({
 });
 var RestoreConflict = class extends Error {
 };
+function assertUnique(values, label) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const value of values) {
+    const key = value.trim().toUpperCase();
+    if (!key || seen.has(key)) {
+      throw new RestoreConflict(`The backup contains a duplicate or empty ${label}.`);
+    }
+    seen.add(key);
+  }
+}
+function sameLines(left, right) {
+  return left.length === right.length && left.every((line, index) => {
+    const other = right[index];
+    return line.itemId === other.itemId && line.name === other.name && line.sku === other.sku && line.quantity === other.quantity && toPoisha(line.price) === toPoisha(other.price);
+  });
+}
+function validateBackupIntegrity(data) {
+  assertUnique(data.items.map((row) => row.id), "item ids");
+  assertUnique(data.customers.map((row) => row.id), "customer ids");
+  assertUnique(data.invoices.map((row) => row.id), "invoice ids");
+  assertUnique(data.invoices.map((row) => row.invoiceNumber), "invoice numbers");
+  assertUnique(data.payments.map((row) => row.id), "payment ids");
+  assertUnique(data.creditNotes.map((row) => row.id), "credit-note ids");
+  assertUnique(data.creditNotes.map((row) => row.number), "credit-note numbers");
+  const itemIds = new Set(data.items.map((row) => row.id));
+  const customerIds = new Set(data.customers.map((row) => row.id));
+  const invoiceById = new Map(data.invoices.map((row) => [row.id, row]));
+  const completedByInvoice = /* @__PURE__ */ new Map();
+  const paymentHistoryByInvoice = /* @__PURE__ */ new Set();
+  for (const payment2 of data.payments) {
+    const invoice2 = invoiceById.get(payment2.invoiceId);
+    if (!invoice2) throw new RestoreConflict("A receipt refers to a missing invoice.");
+    if (payment2.invoiceNumber !== invoice2.invoiceNumber || payment2.customerName !== invoice2.customerName) {
+      throw new RestoreConflict(`A receipt does not match invoice ${invoice2.invoiceNumber}.`);
+    }
+    paymentHistoryByInvoice.add(payment2.invoiceId);
+    if (payment2.status === "completed") {
+      completedByInvoice.set(
+        payment2.invoiceId,
+        (completedByInvoice.get(payment2.invoiceId) || 0) + toPoisha(payment2.amount)
+      );
+    }
+  }
+  const collectedByInvoice = /* @__PURE__ */ new Map();
+  for (const invoice2 of data.invoices) {
+    if (!customerIds.has(invoice2.customerId)) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} refers to a missing customer.`);
+    }
+    for (const line of invoice2.items) {
+      if (!itemIds.has(line.itemId)) {
+        throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} refers to a missing inventory item.`);
+      }
+    }
+    const totals = computeInvoiceTotals(invoice2.items, invoice2.vatRate);
+    if (toPoisha(invoice2.subtotal) !== totals.subtotalPoisha || toPoisha(invoice2.vat) !== totals.vatPoisha || toPoisha(invoice2.total) !== totals.totalPoisha) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} totals do not match its line items.`);
+    }
+    const receiptSum = completedByInvoice.get(invoice2.id) || 0;
+    const hasPaymentHistory = paymentHistoryByInvoice.has(invoice2.id);
+    const collected = invoice2.amountPaid === void 0 ? hasPaymentHistory ? receiptSum : invoice2.paid ? totals.totalPoisha : 0 : toPoisha(invoice2.amountPaid);
+    if (receiptSum > collected) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} completed receipts exceed its recorded collected amount.`);
+    }
+    if (collected < 0 || collected > totals.totalPoisha) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} has an invalid collected amount.`);
+    }
+    if (invoice2.paid !== (collected === totals.totalPoisha)) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} paid status does not match its receipts.`);
+    }
+    invoice2.amountPaid = fromPoisha(collected);
+    collectedByInvoice.set(invoice2.id, collected);
+  }
+  const creditNoteByInvoice = /* @__PURE__ */ new Map();
+  for (const note of data.creditNotes) {
+    const invoice2 = invoiceById.get(note.invoiceId);
+    if (!invoice2) throw new RestoreConflict("A credit note refers to a missing invoice.");
+    if (invoice2.cancelled !== true || invoice2.creditNoteNumber !== note.number || note.invoiceNumber !== invoice2.invoiceNumber || note.customerName !== invoice2.customerName) {
+      throw new RestoreConflict(`Credit note ${note.number} does not match its cancelled invoice.`);
+    }
+    if (creditNoteByInvoice.has(note.invoiceId)) {
+      throw new RestoreConflict(`Invoice ${invoice2.invoiceNumber} has multiple credit notes.`);
+    }
+    const collected = collectedByInvoice.get(invoice2.id) || 0;
+    if (toPoisha(note.total) !== toPoisha(invoice2.total) || toPoisha(note.collected) !== collected) {
+      throw new RestoreConflict(`Credit note ${note.number} amounts do not match its invoice.`);
+    }
+    if (collected > 0 && !note.refundMethod) {
+      throw new RestoreConflict(`Credit note ${note.number} is missing its refund method.`);
+    }
+    if (note.lines && !sameLines(note.lines, invoice2.items)) {
+      throw new RestoreConflict(`Credit note ${note.number} lines do not match its invoice.`);
+    }
+    note.lines = invoice2.items.map((line) => ({ ...line }));
+    creditNoteByInvoice.set(note.invoiceId, note);
+  }
+  for (const invoice2 of data.invoices) {
+    if ((invoice2.cancelled === true || invoice2.creditNoteNumber) && !creditNoteByInvoice.has(invoice2.id)) {
+      throw new RestoreConflict(`Cancelled invoice ${invoice2.invoiceNumber} is missing its credit note.`);
+    }
+  }
+}
 async function restoreLedger(db, uid, raw) {
   const parsed = backup.safeParse(raw);
   if (!parsed.success) {
@@ -375,6 +530,7 @@ async function restoreLedger(db, uid, raw) {
   }
   const data = parsed.data;
   if (data.businessProfile.uid !== uid) throw new RestoreConflict("Choose a backup belonging to this shop.");
+  validateBackupIntegrity(data);
   const writes = [];
   const add = (collection, row, extra = {}) => {
     const { id: id3, ...fields } = row;
@@ -490,8 +646,11 @@ function createMemoryRateLimitStore() {
     async consume({ uid, scope, windowMs, max, now }) {
       const bucket = Math.floor(now / windowMs);
       const id3 = bucketId(uid, scope, bucket);
-      if (hits.size > 1e4) {
+      if (hits.size >= 1e4) {
         for (const [key, value] of hits) if (value.expiresAt <= now) hits.delete(key);
+      }
+      if (!hits.has(id3) && hits.size >= 1e4) {
+        throw new Error("Rate limit memory store capacity exceeded");
       }
       const entry = hits.get(id3);
       const count = entry && entry.expiresAt > now ? entry.count : 0;
@@ -524,10 +683,41 @@ function createFirestoreRateLimitStore(db) {
     }
   };
 }
+var RATE_LIMIT_STORE_TIMEOUT_MS = 1500;
+var RateLimitStoreTimeoutError = class extends Error {
+  constructor(timeoutMs) {
+    super(`Rate limit store did not answer within ${timeoutMs} ms`);
+    this.name = "RateLimitStoreTimeoutError";
+  }
+};
+function consumeWithTimeout(store, input, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new RateLimitStoreTimeoutError(timeoutMs));
+    }, timeoutMs);
+    Promise.resolve().then(() => store.consume(input)).then(
+      (decision) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(decision);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
 function createRateLimiter(options) {
   const store = options.store ?? createMemoryRateLimitStore();
-  const local = options.localStore;
   const now = options.now ?? Date.now;
+  const localStore = options.localStore;
   const onStoreError = options.onStoreError ?? "fail-closed";
   const reject = (res, retryAfterSec) => {
     res.setHeader("Retry-After", String(retryAfterSec));
@@ -536,6 +726,7 @@ function createRateLimiter(options) {
       code: "shonchoy/rate-limited"
     });
   };
+  const storeTimeoutMs = options.storeTimeoutMs ?? RATE_LIMIT_STORE_TIMEOUT_MS;
   return async (req, res, next) => {
     const uid = options.key(req);
     if (!uid) return next();
@@ -546,11 +737,23 @@ function createRateLimiter(options) {
       max: options.max,
       now: now()
     };
-    if (local) {
-      const localDecision = await local.consume(input).catch(() => ({ ok: true }));
+    if (localStore) {
+      let localDecision;
+      try {
+        localDecision = await localStore.consume(input);
+      } catch (error) {
+        (options.onStoreFailure ?? defaultRateLimitFailureLog)(error, {
+          uid,
+          scope: options.scope
+        });
+        return res.status(503).json({
+          error: "Rate limit service unavailable. Please try again.",
+          code: "shonchoy/rate-limit-unavailable"
+        });
+      }
       if (localDecision.ok === false) return reject(res, localDecision.retryAfterSec);
     }
-    store.consume(input).then((decision) => {
+    consumeWithTimeout(store, input, storeTimeoutMs).then((decision) => {
       if (decision.ok === false) return reject(res, decision.retryAfterSec);
       return next();
     }).catch((error) => {
@@ -622,14 +825,6 @@ import {
   FieldValue as FieldValue7,
   Timestamp as Timestamp2
 } from "firebase-admin/firestore";
-
-// domain/money.ts
-function toPoisha(taka) {
-  return Math.round(Number(taka) * 100);
-}
-function fromPoisha(poisha) {
-  return Number(poisha) / 100;
-}
 
 // domain/ledgerKeys.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -711,45 +906,6 @@ function collectionSummaryFromCents(collected, refunded) {
     refundedTotal: total(refunded),
     netTotal: total(net)
   };
-}
-
-// domain/invoiceMath.ts
-function normalizeVatRate(vatRate) {
-  const num = Number(vatRate);
-  if (!Number.isFinite(num)) return 0;
-  return Math.round(Math.min(100, Math.max(0, num)) * 100) / 100;
-}
-function lineTotalPoisha(quantity, unitPriceTaka) {
-  const qty = Math.trunc(quantity);
-  if (!Number.isFinite(qty) || qty <= 0) return 0;
-  return qty * toPoisha(unitPriceTaka);
-}
-function computeInvoiceTotals(lines, vatRatePercent = 0) {
-  const subtotalPoisha = lines.reduce(
-    (sum2, line) => sum2 + lineTotalPoisha(line.quantity, line.price),
-    0
-  );
-  const vatRate = normalizeVatRate(vatRatePercent);
-  const subtotal = fromPoisha(subtotalPoisha);
-  const vat = Math.round(subtotal * (vatRate / 100) * 100) / 100;
-  const vatPoisha = toPoisha(vat);
-  const totalPoisha = subtotalPoisha + vatPoisha;
-  return {
-    subtotalPoisha,
-    vatPoisha,
-    totalPoisha,
-    subtotal,
-    vat,
-    vatRate,
-    total: fromPoisha(totalPoisha)
-  };
-}
-function duePoisha(totalTaka, amountPaidTaka) {
-  return Math.max(0, toPoisha(totalTaka) - toPoisha(amountPaidTaka));
-}
-function collectedTaka(invoice2) {
-  if (typeof invoice2.amountPaid === "number") return invoice2.amountPaid;
-  return invoice2.paid ? Number(invoice2.total || 0) : 0;
 }
 
 // services/invoiceBalance.ts
@@ -890,6 +1046,13 @@ function creditNoteFromRecord(id3, data) {
     customerName: String(data.customerName || ""),
     total: Number(data.total || 0),
     collected: Number(data.collected || 0),
+    lines: Array.isArray(data.lines) ? data.lines.map((line) => ({
+      itemId: String(line.itemId || ""),
+      name: String(line.name || ""),
+      sku: String(line.sku || ""),
+      quantity: Number(line.quantity || 0),
+      price: Number(line.price || 0)
+    })) : void 0,
     refundMethod: method2 === "bkash" || method2 === "nagad" || method2 === "cash" ? method2 : null,
     reason: data.reason ? String(data.reason) : void 0,
     createdAt: toIsoString(data.createdAt)
@@ -1022,6 +1185,97 @@ function movementKindForAdjust(reason) {
 }
 
 // server/ledger/txHelpers.ts
+async function validatePersistedInvoiceState(tx, db, ownerId, invoiceId, invoice2) {
+  const invalid = (reason) => {
+    throw new LedgerError(
+      "shonchoy/invalid-invoice-state",
+      `This invoice has inconsistent financial data (${reason}). Resolve it before retrying.`,
+      409
+    );
+  };
+  if (typeof invoice2.invoiceNumber !== "string" || !invoice2.invoiceNumber.trim() || typeof invoice2.customerName !== "string" || !invoice2.customerName.trim()) {
+    return invalid("invoice identity fields are missing");
+  }
+  if (!Array.isArray(invoice2.items) || invoice2.items.length < 1 || invoice2.items.length > 50) {
+    return invalid("line items are missing or outside supported limits");
+  }
+  const lines = invoice2.items.map((raw) => {
+    if (!raw || typeof raw !== "object") return invalid("a line item is malformed");
+    const line = raw;
+    if (typeof line.itemId !== "string" || !line.itemId.trim() || typeof line.name !== "string" || !line.name.trim() || line.sku !== void 0 && typeof line.sku !== "string" || typeof line.quantity !== "number" || !Number.isSafeInteger(line.quantity) || line.quantity <= 0 || line.quantity > 1e7 || typeof line.price !== "number" || !Number.isFinite(line.price) || line.price <= 0 || line.price > 2e9 || !Number.isSafeInteger(toPoisha(line.price))) {
+      return invalid("a line item has an invalid id, quantity, or price");
+    }
+    return {
+      itemId: line.itemId,
+      name: line.name,
+      sku: typeof line.sku === "string" ? line.sku : "",
+      quantity: line.quantity,
+      price: line.price
+    };
+  });
+  const vatRate = invoice2.vatRate === void 0 ? 0 : invoice2.vatRate;
+  if (typeof vatRate !== "number" || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 100) {
+    return invalid("VAT rate is outside supported limits");
+  }
+  const totals = computeInvoiceTotals(lines, vatRate);
+  const maxPoisha = toPoisha(2e9);
+  if (!Number.isSafeInteger(totals.subtotalPoisha) || !Number.isSafeInteger(totals.vatPoisha) || !Number.isSafeInteger(totals.totalPoisha) || totals.totalPoisha <= 0 || totals.totalPoisha > maxPoisha) {
+    return invalid("computed invoice total is outside supported limits");
+  }
+  for (const [field, expected] of [
+    ["subtotal", totals.subtotalPoisha],
+    ["vat", totals.vatPoisha],
+    ["total", totals.totalPoisha]
+  ]) {
+    const value = invoice2[field];
+    if (typeof value !== "number" || !Number.isFinite(value) || !Number.isSafeInteger(toPoisha(value)) || toPoisha(value) !== expected) {
+      return invalid(`${field} does not match the immutable line snapshot`);
+    }
+  }
+  if (typeof invoice2.paid !== "boolean") return invalid("paid status is not boolean");
+  const paymentSnap = await tx.get(
+    db.collection("payments").where("invoiceId", "==", invoiceId)
+  );
+  let recordedCompletedPoisha = 0;
+  for (const paymentDoc of paymentSnap.docs) {
+    const payment2 = paymentDoc.data();
+    if (payment2.ownerId !== ownerId || payment2.invoiceId !== invoiceId || payment2.invoiceNumber !== invoice2.invoiceNumber || payment2.customerName !== invoice2.customerName) {
+      return invalid("a payment record does not match its invoice");
+    }
+    if (!["completed", "pending", "failed"].includes(String(payment2.status))) {
+      return invalid("a payment record has an unsupported status");
+    }
+    if (payment2.status === "completed") {
+      if (!["bkash", "nagad", "cash"].includes(String(payment2.method)) || typeof payment2.amount !== "number" || !Number.isFinite(payment2.amount) || payment2.amount <= 0 || payment2.amount > 2e9 || !Number.isSafeInteger(toPoisha(payment2.amount))) {
+        return invalid("a completed payment has an invalid amount or method");
+      }
+      recordedCompletedPoisha += toPoisha(payment2.amount);
+      if (!Number.isSafeInteger(recordedCompletedPoisha)) {
+        return invalid("completed payment total exceeds safe arithmetic limits");
+      }
+    }
+  }
+  let collectedPoisha;
+  if (invoice2.amountPaid !== void 0) {
+    if (typeof invoice2.amountPaid !== "number" || !Number.isFinite(invoice2.amountPaid) || invoice2.amountPaid < 0 || invoice2.amountPaid > 2e9 || !Number.isSafeInteger(toPoisha(invoice2.amountPaid))) {
+      return invalid("amountPaid is outside supported financial limits");
+    }
+    collectedPoisha = toPoisha(invoice2.amountPaid);
+  } else {
+    collectedPoisha = invoice2.paid ? totals.totalPoisha : 0;
+  }
+  if (collectedPoisha > totals.totalPoisha || recordedCompletedPoisha > collectedPoisha) {
+    return invalid("completed payments exceed the invoice collected amount");
+  }
+  if (invoice2.paid !== (collectedPoisha === totals.totalPoisha)) {
+    return invalid("paid status does not match the recorded collected amount");
+  }
+  return {
+    lines,
+    totalPoisha: totals.totalPoisha,
+    collectedPoisha
+  };
+}
 function writeMovement(tx, db, input) {
   const id3 = makeId("mov");
   tx.set(db.collection("stockMovements").doc(id3), {
@@ -1308,7 +1562,7 @@ async function createSale(db, uid, input) {
     customerAddress: (input.customerAddress || "").trim().slice(0, 300),
     items: input.items.map((line) => ({
       itemId: line.itemId,
-      quantity: Math.trunc(line.quantity)
+      quantity: line.quantity
     })),
     // VAT is server-owned (launch: always 0; body vatRate is ignored).
     vatRate: 0,
@@ -1319,15 +1573,30 @@ async function createSale(db, uid, input) {
   });
   const requestedTotals = /* @__PURE__ */ new Map();
   for (const line of input.items) {
-    const qty = Math.trunc(Number(line.quantity));
-    if (!Number.isFinite(qty) || qty <= 0) {
+    const qty = line.quantity;
+    if (typeof line.itemId !== "string" || !line.itemId.trim()) {
       throw new LedgerError(
         "shonchoy/invalid-request",
-        "Each line item requires a valid item and positive integer quantity.",
+        "Each sale line requires a valid inventory item id.",
         400
       );
     }
-    requestedTotals.set(line.itemId, (requestedTotals.get(line.itemId) || 0) + qty);
+    if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 1e7) {
+      throw new LedgerError(
+        "shonchoy/invalid-request",
+        "Each line item requires a valid item and supported positive integer quantity.",
+        400
+      );
+    }
+    const combined = (requestedTotals.get(line.itemId) || 0) + qty;
+    if (!Number.isSafeInteger(combined) || combined > 1e7) {
+      throw new LedgerError(
+        "shonchoy/invalid-request",
+        "The combined quantity for an item exceeds the supported limit.",
+        400
+      );
+    }
+    requestedTotals.set(line.itemId, combined);
   }
   return db.runTransaction(async (tx) => {
     const marker = await tx.get(keyRef);
@@ -1361,7 +1630,16 @@ async function createSale(db, uid, input) {
           409
         );
       }
-      const quantity = Math.trunc(Number(data.quantity));
+      const quantity = data.quantity;
+      const price = data.price;
+      if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 0 || quantity > 1e7 || typeof price !== "number" || !Number.isFinite(price) || price <= 0 || price > 2e9 || !Number.isSafeInteger(toPoisha(price)) || typeof data.name !== "string" || !data.name.trim() || data.sku !== void 0 && typeof data.sku !== "string") {
+        throw new LedgerError(
+          "shonchoy/invalid-inventory-state",
+          "This inventory item has an invalid quantity, name, SKU, or price. Correct it before selling.",
+          409,
+          { itemId }
+        );
+      }
       if (quantity < requested) {
         throw new LedgerError(
           "shonchoy/insufficient-stock",
@@ -1373,9 +1651,9 @@ async function createSale(db, uid, input) {
       inventory.set(itemId, {
         id: itemId,
         quantity,
-        name: String(data.name || ""),
-        sku: String(data.sku || ""),
-        price: Number(data.price || 0)
+        name: data.name,
+        sku: typeof data.sku === "string" ? data.sku : "",
+        price
       });
     }
     const indexed = isIndexed(await tx.get(ledgerIndexRef(db, uid)));
@@ -1410,11 +1688,18 @@ async function createSale(db, uid, input) {
         itemId: invItem.id,
         name: invItem.name,
         sku: invItem.sku,
-        quantity: Math.trunc(Number(line.quantity)),
+        quantity: line.quantity,
         price: invItem.price
       };
     });
     const totals = computeInvoiceTotals(resolvedLines, 0);
+    if (!Number.isSafeInteger(totals.subtotalPoisha) || !Number.isSafeInteger(totals.vatPoisha) || !Number.isSafeInteger(totals.totalPoisha) || totals.totalPoisha <= 0 || totals.totalPoisha > toPoisha(2e9)) {
+      throw new LedgerError(
+        "shonchoy/sale-total-limit",
+        "The calculated sale total is outside supported financial limits.",
+        400
+      );
+    }
     if (input.expectedTotal !== void 0) {
       if (!Number.isFinite(input.expectedTotal) || input.expectedTotal <= 0 || input.expectedTotal > 2e9 || toPoisha(input.expectedTotal) !== totals.totalPoisha) {
         throw new LedgerError(
@@ -1425,29 +1710,16 @@ async function createSale(db, uid, input) {
       }
     }
     const counterValue = counterSnap.exists ? safeInt(Number(counterSnap.data()?.value), 0, INVOICE_SEQUENCE_MAX) : 0;
-    let history = null;
-    const loadHistory = async () => {
-      if (!history) {
-        const invoicesSnap = await tx.get(
-          db.collection("invoices").where("ownerId", "==", uid)
-        );
-        history = invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ""));
-      }
-      return history;
-    };
-    const numberTaken = async (n) => {
-      const candidate = `${prefix}-${INVOICE_SEQUENCE_BASE + n}`;
-      if (history) return history.includes(candidate);
-      const hit = await tx.get(
-        db.collection("invoices").where("ownerId", "==", uid).where("invoiceNumber", "==", candidate).limit(1)
-      );
-      return !hit.empty;
-    };
-    let sequence = counterValue > 0 ? counterValue + 1 : maxInvoiceSequence(await loadHistory()) + 1;
-    if (await numberTaken(sequence)) {
-      const storedSequence = maxInvoiceSequence(await loadHistory());
+    const invoicesSnap = await tx.get(
+      db.collection("invoices").where("ownerId", "==", uid)
+    );
+    const history = invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ""));
+    const storedSequence = maxInvoiceSequence(history);
+    let sequence = Math.max(counterValue, storedSequence) + 1;
+    const numberTaken = (n) => history.includes(`${prefix}-${INVOICE_SEQUENCE_BASE + n}`);
+    if (numberTaken(sequence)) {
       sequence = Math.max(sequence, storedSequence) + 1;
-      if (await numberTaken(sequence)) {
+      if (numberTaken(sequence)) {
         throw new LedgerError(
           "shonchoy/invalid-request",
           "Could not allocate a free invoice number. Please try again.",
@@ -1644,8 +1916,15 @@ async function recordPayment(db, uid, input) {
   if (!cleanTxn) {
     throw new LedgerError("shonchoy/invalid-request", "Transaction ID is required.", 400);
   }
+  if (typeof input.amount !== "number" || !Number.isFinite(input.amount) || !["bkash", "nagad", "cash"].includes(input.method)) {
+    throw new LedgerError(
+      "shonchoy/invalid-request",
+      "A valid positive payment amount and method are required.",
+      400
+    );
+  }
   const amountPoisha = toPoisha(input.amount);
-  if (amountPoisha <= 0) {
+  if (!Number.isSafeInteger(amountPoisha) || amountPoisha <= 0 || amountPoisha > toPoisha(2e9)) {
     throw new LedgerError(
       "shonchoy/invalid-request",
       "Enter a positive payment amount.",
@@ -1701,7 +1980,8 @@ async function recordPayment(db, uid, input) {
         409
       );
     }
-    const remaining = duePoisha(Number(invoice2.total || 0), collectedTaka(invoice2));
+    const financial = await validatePersistedInvoiceState(tx, db, uid, input.invoiceId, invoice2);
+    const remaining = financial.totalPoisha - financial.collectedPoisha;
     if (amountPoisha > remaining) {
       throw new LedgerError(
         "shonchoy/payment-exceeds-due",
@@ -1710,9 +1990,9 @@ async function recordPayment(db, uid, input) {
         { due: fromPoisha(remaining) }
       );
     }
-    const amountPaidPoisha = toPoisha(collectedTaka(invoice2)) + amountPoisha;
+    const amountPaidPoisha = financial.collectedPoisha + amountPoisha;
     const amountPaid = fromPoisha(amountPaidPoisha);
-    const paid = amountPaidPoisha >= toPoisha(Number(invoice2.total || 0));
+    const paid = amountPaidPoisha === financial.totalPoisha;
     tx.update(invoiceRef, {
       amountPaid,
       paid,
@@ -1792,8 +2072,9 @@ async function cancelInvoice(db, uid, input) {
         409
       );
     }
-    const collected = collectedTaka(invoice2);
-    const collectedPoisha = toPoisha(collected);
+    const financial = await validatePersistedInvoiceState(tx, db, uid, input.invoiceId, invoice2);
+    const collectedPoisha = financial.collectedPoisha;
+    const collected = fromPoisha(collectedPoisha);
     if (collectedPoisha > 0 && !input.refundMethod) {
       throw new LedgerError(
         "shonchoy/refund-method-required",
@@ -1810,7 +2091,7 @@ async function cancelInvoice(db, uid, input) {
       creditNotesSnap.docs.map((d) => String(d.data().number || ""))
     );
     const counterValue = counterSnap.exists ? safeInt(Number(counterSnap.data()?.value), 0, INVOICE_SEQUENCE_MAX) : 0;
-    const sequence = counterValue > 0 ? counterValue + 1 : storedSequence + 1;
+    const sequence = Math.max(counterValue, storedSequence) + 1;
     if (sequence > INVOICE_SEQUENCE_MAX) {
       throw new LedgerError(
         "shonchoy/invalid-request",
@@ -1821,18 +2102,19 @@ async function cancelInvoice(db, uid, input) {
     const creditNoteNumber = `CN-${CREDIT_NOTE_SEQUENCE_BASE + sequence}`;
     const creditNoteId = makeId("cn");
     const restoreByItem = /* @__PURE__ */ new Map();
-    const lines = Array.isArray(invoice2.items) ? invoice2.items : [];
+    const lines = financial.lines;
     for (const line of lines) {
-      const itemId = String(line?.itemId || "");
-      const qty = Math.trunc(Number(line?.quantity));
-      if (!itemId || !Number.isFinite(qty) || qty <= 0) {
+      const itemId = line.itemId;
+      const qty = line.quantity;
+      const restored = (restoreByItem.get(itemId) || 0) + qty;
+      if (!Number.isSafeInteger(restored) || restored > 1e7) {
         throw new LedgerError(
-          "shonchoy/invalid-request",
-          "This invoice has an incomplete line, so stock cannot be restored safely.",
+          "shonchoy/invalid-invoice-state",
+          "This invoice would restore an unsupported stock quantity.",
           409
         );
       }
-      restoreByItem.set(itemId, (restoreByItem.get(itemId) || 0) + qty);
+      restoreByItem.set(itemId, restored);
     }
     const inventory = /* @__PURE__ */ new Map();
     const movementSeeded = /* @__PURE__ */ new Map();
@@ -1843,11 +2125,11 @@ async function cancelInvoice(db, uid, input) {
         uid,
         "An inventory item from this invoice is missing, so stock cannot be restored."
       );
-      const current = Math.trunc(Number(item2.quantity));
-      if (!Number.isFinite(current) || current < 0) {
+      const current = item2.quantity;
+      if (typeof current !== "number" || !Number.isSafeInteger(current) || current < 0 || current > 1e7 || current + restoreByItem.get(itemId) > 1e7) {
         throw new LedgerError(
-          "shonchoy/invalid-request",
-          "Stock for a restored item is not a valid quantity.",
+          "shonchoy/invalid-invoice-state",
+          "Stock for a restored item is outside supported quantity limits.",
           409
         );
       }
@@ -1884,7 +2166,7 @@ async function cancelInvoice(db, uid, input) {
       invoiceId: input.invoiceId,
       invoiceNumber: invoice2.invoiceNumber,
       customerName: invoice2.customerName,
-      total: Number(invoice2.total || 0),
+      total: fromPoisha(financial.totalPoisha),
       collected,
       refundMethod: collectedPoisha > 0 ? input.refundMethod : null,
       reason: (input.reason || "").trim().slice(0, 300),
@@ -1895,6 +2177,7 @@ async function cancelInvoice(db, uid, input) {
       cancelled: true,
       cancelledAt: FieldValue5.serverTimestamp(),
       creditNoteNumber,
+      amountPaid: collected,
       updatedAt: FieldValue5.serverTimestamp()
     });
     tx.set(keyRef, {
@@ -3873,6 +4156,7 @@ async function createApp(options = {}) {
     max,
     scope,
     store: rateLimits,
+    now: options.rateLimitNow,
     onStoreError,
     onStoreFailure: onLimiterStoreFailure,
     localStore: localRateLimits,

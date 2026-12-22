@@ -68,6 +68,8 @@ export type CreateAppOptions = {
   adminAuth?: Auth;
   database?: Firestore;
   rateLimitStore?: RateLimitStore;
+  /** Deterministic clock injection for rate-limit integration tests. */
+  rateLimitNow?: () => number;
   serveSpa?: boolean;
   /** Override error tracking (tests). Defaults to stdout logs plus Sentry when SENTRY_DSN is set. */
   errorReporter?: ErrorReporter;
@@ -275,6 +277,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       max,
       scope,
       store: rateLimits,
+      now: options.rateLimitNow,
       onStoreError,
       onStoreFailure: onLimiterStoreFailure,
       localStore: localRateLimits,

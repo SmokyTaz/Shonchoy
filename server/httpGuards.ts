@@ -28,8 +28,13 @@ export function createMemoryRateLimitStore(): RateLimitStore {
     async consume({ uid, scope, windowMs, max, now }) {
       const bucket = Math.floor(now / windowMs);
       const id = bucketId(uid, scope, bucket);
-      if (hits.size > 10_000) {
+      if (hits.size >= 10_000) {
         for (const [key, value] of hits) if (value.expiresAt <= now) hits.delete(key);
+      }
+      // A per-instance fallback must also have a hard memory ceiling. When
+      // every slot is active, refuse new keys rather than growing without bound.
+      if (!hits.has(id) && hits.size >= 10_000) {
+        throw new Error('Rate limit memory store capacity exceeded');
       }
       const entry = hits.get(id);
       const count = entry && entry.expiresAt > now ? entry.count : 0;
@@ -66,6 +71,53 @@ export function createFirestoreRateLimitStore(db: Firestore): RateLimitStore {
 
 export type RateLimitStoreErrorPolicy = 'fail-open' | 'fail-closed';
 
+// A Firestore call that hangs (never resolves or rejects) would otherwise stall
+// the request indefinitely. After this deadline the shared-store consume is
+// treated exactly like a rejected consume, so the existing onStoreError policy
+// from #76 applies unchanged: fail-closed answers 503, fail-open continues
+// (still bounded by the per-instance local counter).
+export const RATE_LIMIT_STORE_TIMEOUT_MS = 1500;
+
+export class RateLimitStoreTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Rate limit store did not answer within ${timeoutMs} ms`);
+    this.name = 'RateLimitStoreTimeoutError';
+  }
+}
+
+function consumeWithTimeout(
+  store: RateLimitStore,
+  input: Parameters<RateLimitStore['consume']>[0],
+  timeoutMs: number
+): Promise<RateLimitDecision> {
+  return new Promise<RateLimitDecision>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new RateLimitStoreTimeoutError(timeoutMs));
+    }, timeoutMs);
+    // A late answer after the timeout is ignored; a late rejection is swallowed
+    // so it cannot become an unhandled rejection.
+    Promise.resolve()
+      .then(() => store.consume(input))
+      .then(
+        (decision) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(decision);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+  });
+}
+
 // Per-owner fixed-window limiter. Pass a shared store (Firestore or an in-memory
 // store that outlives one middleware instance) so counts survive process
 // restarts and multiple instances. Without a store, a private in-memory map is
@@ -84,17 +136,14 @@ export function createRateLimiter(options: {
   store?: RateLimitStore;
   onStoreError?: RateLimitStoreErrorPolicy;
   onStoreFailure?: (error: unknown, meta: { uid: string; scope: string }) => void;
-  /**
-   * Per-instance counter checked before the shared store. It turns away a flood
-   * on this instance without a database transaction, and on a fail-open route it
-   * is the limit that still applies while the shared store is down, so an outage
-   * never leaves money routes unlimited.
-   */
+  /** Per-instance fallback counter, especially important for fail-open money routes. */
   localStore?: RateLimitStore;
+  /** How long to wait for the shared store before treating it as failed. */
+  storeTimeoutMs?: number;
 }) {
   const store = options.store ?? createMemoryRateLimitStore();
-  const local = options.localStore;
   const now = options.now ?? Date.now;
+  const localStore = options.localStore;
   const onStoreError = options.onStoreError ?? 'fail-closed';
   const reject = (res: Response, retryAfterSec: number) => {
     res.setHeader('Retry-After', String(retryAfterSec));
@@ -103,6 +152,7 @@ export function createRateLimiter(options: {
       code: 'shonchoy/rate-limited',
     });
   };
+  const storeTimeoutMs = options.storeTimeoutMs ?? RATE_LIMIT_STORE_TIMEOUT_MS;
   return async (req: Request, res: Response, next: NextFunction) => {
     const uid = options.key(req);
     if (!uid) return next();
@@ -113,14 +163,27 @@ export function createRateLimiter(options: {
       max: options.max,
       now: now(),
     };
-    if (local) {
-      // The local store is in-memory and never expected to fail; if it does,
-      // fall through to the shared store rather than block the request.
-      const localDecision = await local.consume(input).catch(() => ({ ok: true as const }));
+    // The local counter protects this instance if the shared Firestore store
+    // fails open. It is not a replacement for the shared cross-instance limit.
+    if (localStore) {
+      let localDecision: RateLimitDecision;
+      try {
+        localDecision = await localStore.consume(input);
+      } catch (error) {
+        // The fallback is the only remaining abuse-control boundary when the
+        // shared store fails open. If it is unavailable too, fail closed.
+        (options.onStoreFailure ?? defaultRateLimitFailureLog)(error, {
+          uid,
+          scope: options.scope,
+        });
+        return res.status(503).json({
+          error: 'Rate limit service unavailable. Please try again.',
+          code: 'shonchoy/rate-limit-unavailable',
+        });
+      }
       if (localDecision.ok === false) return reject(res, localDecision.retryAfterSec);
     }
-    store
-      .consume(input)
+    consumeWithTimeout(store, input, storeTimeoutMs)
       .then((decision) => {
         if (decision.ok === false) return reject(res, decision.retryAfterSec);
         return next();

@@ -2,7 +2,9 @@
 
 Bangla and English billing, stock, and customer dues for small shops. Shonchoy records cash, bKash, and Nagad receipts; it does not move money.
 
-**Status: pre-pilot.** `main` tip [`cd1bbef`](https://github.com/FahadIbrahim93/Shonchoy/commit/cd1bbef) includes the server ledger, rules lockdown (in repo), credit-note cancel, and scorecard polish; CI is green. No production deployment, hosted rules deploy, or Gate 5 has been verified. Do not onboard real records yet. Sellable-ready target: Hope Theory Labs launch 1 January 2027 — [roadmap](docs/ROADMAP.md), [scorecard ~7.4 @ cd1bbef](docs/SCORECARD_TO_NINE.md), [principal audit @ b77b022](docs/AUDIT_2026-12-06.md) (baseline 5.9), [pilot readiness](docs/PILOT_READINESS.md), [session eval 7 Dec](docs/SESSION_EVAL_2026-12-07.md).
+**Status: pre-pilot.** The current canonical `main` head is `6a444620a369f6cf0fdb87ec5e73abb2a70ad18d` (documentation-only merge of PR #96). The application-code baseline remains `12e735245d05ccd89a97196ebc6d1f22887b93d4`; post-merge Engineering checks passed on that exact application SHA. A protected Vercel staging deployment from that application SHA reached READY, but SSO-protected application smoke and Gate 5 acceptance remain unverified. P0 financial work remains open: invoice/credit-note sequence reconciliation (#86), backup restore integrity (#88 — blocked by a legacy paid-invoice compatibility defect), and persisted invoice/inventory validation (#91). Independent-client rate-limit proof (#89) also needs refresh and re-verification. Their prior green checks are tied to older PR heads, not current `main`. No production deployment or production Firebase change is verified. Do not onboard real records. See the [current execution status — 12 Dec](docs/EXECUTION_STATUS_2026-12-12.md) and the [historical execution ledger — 11 Dec](docs/EXECUTION_LEDGER_2026-12-11.md).
+
+**Audit history:** Claude's 5 December financial-risk assessment and staged recovery direction are preserved in [the historical audit](docs/CLAUDE_AUDIT_2026-12-05.md) and [recovery plan](docs/CLAUDE_RECOVERY_PLAN.md). Current consolidated risks are in the [financial risk register](docs/FINANCIAL_RISK_REGISTER.md). The claimed Claude Phase 0 commit is explicitly marked unverified; it is not represented as merged or present in canonical `main`.
 
 ## Available on main
 
@@ -16,14 +18,20 @@ First pilot: **one owner, one shop, one shared stock pool**. The concurrent sale
 
 | If you need to… | Read |
 | --- | --- |
+| Browse all project documentation | [Documentation index](docs/README.md) |
 | Set up a test shop or run a checkout and close the day | [Operator guide](docs/OPERATOR_GUIDE.md) |
 | Give shop owners and cashiers a Bangla how-to | [Owner guide (Bangla)](docs/OWNER_GUIDE_BN.md) |
 | See the hosted steps that are Fahad's | [Fahad's handover](docs/FAHAD_HANDOVER.md) |
 | Install, develop, or reproduce CI locally | [Development](docs/DEVELOPMENT.md) |
 | Follow the path to sellable-ready for the 1 Jan 2027 launch | [Roadmap](docs/ROADMAP.md) |
 | Raise every audit dimension to ≥ 9/10 before selling | [Scorecard plan](docs/SCORECARD_TO_NINE.md) |
+| Read Claude's original financial-risk findings | [Claude audit — 5 Dec](docs/CLAUDE_AUDIT_2026-12-05.md) |
+| Follow the Claude recovery phases against current work | [Claude recovery plan](docs/CLAUDE_RECOVERY_PLAN.md) |
+| Review current money/security blockers | [Financial risk register](docs/FINANCIAL_RISK_REGISTER.md) |
 | Read the principal audit of current `main` | [Audit 2026-12-06](docs/AUDIT_2026-12-06.md) |
 | See what shipped, what passed, and what still blocks rollout | [Pilot readiness](docs/PILOT_READINESS.md) |
+| Read the current exact-SHA execution status | [Execution status — 12 Dec](docs/EXECUTION_STATUS_2026-12-12.md) |
+| Read the historical exact-SHA execution ledger | [Execution ledger — 11 Dec](docs/EXECUTION_LEDGER_2026-12-11.md) |
 | Prepare protected staging, verify release, or roll back | [Hosted release runbook](docs/HOSTED_RELEASE.md) |
 | Take the app live on 1 January 2027 (dates, environment variables, rehearsal, rollback) | [Launch runbook](docs/LAUNCH_RUNBOOK.md) |
 | Open or review a pull request | [Contributing](CONTRIBUTING.md) and [agent handoff](AGENTS.md) |
