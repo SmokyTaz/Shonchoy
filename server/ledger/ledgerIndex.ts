@@ -94,16 +94,26 @@ async function backfillCustomer(db: Firestore, snap: DocumentSnapshot): Promise<
   throw new Error(`Could not index customer ${snap.id}.`);
 }
 
-/** Reserve the SKU of one existing item. The first item to claim a SKU keeps it. */
-async function backfillSku(db: Firestore, uid: string, snap: DocumentSnapshot): Promise<void> {
+/**
+ * Reserve the SKU of one existing item. The first item to claim a SKU keeps it.
+ * Returns the SKU when another live item already holds it (a legacy duplicate).
+ */
+async function backfillSku(db: Firestore, uid: string, snap: DocumentSnapshot): Promise<string | null> {
   const sku = String(snap.data()?.sku || '').trim();
-  if (!sku) return;
+  if (!sku) return null;
+  const ref = skuKeyRef(db, uid, sku);
   try {
-    await skuKeyRef(db, uid, sku).create({ itemId: snap.id });
+    await ref.create({ itemId: snap.id });
+    return null;
   } catch (error) {
     if ((error as { code?: number }).code !== 6) throw error; // ALREADY_EXISTS
+    const holder = String((await ref.get()).data()?.itemId || '');
+    return holder && holder !== snap.id ? sku.toUpperCase() : null;
   }
 }
+
+/** Most duplicate SKUs listed on the marker; the count is always exact. */
+const DUPLICATE_LIST_LIMIT = 50;
 
 const indexedOwners = new Set<string>();
 
@@ -121,11 +131,25 @@ export async function ensureLedgerIndex(db: Firestore, uid: string): Promise<voi
   for await (const page of ownerPages(db, 'customers', uid)) {
     await Promise.all(page.map((snap) => backfillCustomer(db, snap)));
   }
+  const duplicates = new Set<string>();
   for await (const page of ownerPages(db, 'items', uid)) {
-    await Promise.all(page.map((snap) => backfillSku(db, uid, snap)));
+    for (const sku of await Promise.all(page.map((snap) => backfillSku(db, uid, snap)))) {
+      if (sku) duplicates.add(sku);
+    }
+  }
+  // FR-09: legacy shops may hold two items with one SKU. Sales are unaffected
+  // (they use item ids), but new items with that SKU are refused, so record
+  // them for the owner and engineering instead of hiding them.
+  if (duplicates.size) {
+    console.warn(JSON.stringify({ type: 'ledger-index-duplicate-skus', uid, count: duplicates.size }));
   }
   await markerRef.set(
-    { version: LEDGER_INDEX_VERSION, updatedAt: FieldValue.serverTimestamp() },
+    {
+      version: LEDGER_INDEX_VERSION,
+      updatedAt: FieldValue.serverTimestamp(),
+      duplicateSkuCount: duplicates.size,
+      duplicateSkus: [...duplicates].sort().slice(0, DUPLICATE_LIST_LIMIT),
+    },
     { merge: true }
   );
   indexedOwners.add(uid);

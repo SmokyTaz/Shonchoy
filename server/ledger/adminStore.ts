@@ -89,6 +89,7 @@ export function createAdminLedgerStore(db: Firestore): AdminLedgerStore {
       await prepareIndex(db, uid);
       const cleanName = input.name.trim().slice(0, 160);
       const cleanSku = input.sku.trim().slice(0, 64).toUpperCase();
+      const rawSku = input.sku.trim().slice(0, 64);
       const cleanCategory = ((input.category || 'General').trim() || 'General').slice(0, 80);
       const quantity = safeInt(input.quantity, 0, 10_000_000);
       const price = fromPoisha(toPoisha(input.price));
@@ -131,6 +132,16 @@ export function createAdminLedgerStore(db: Firestore): AdminLedgerStore {
         let taken: boolean;
         if (indexed) {
           taken = (await tx.get(skuRef)).exists;
+          if (!taken) {
+            // FR-09: an item saved by an older or rolled-back server has no SKU
+            // key. Two equality reads (as typed and upper case) find it.
+            const owned = db.collection('items').where('ownerId', '==', uid);
+            for (const value of new Set([rawSku, cleanSku])) {
+              if (!value) continue;
+              const hit = await tx.get(owned.where('sku', '==', value).limit(1));
+              if (!hit.empty) taken = true;
+            }
+          }
         } else {
           const existing = await tx.get(db.collection('items').where('ownerId', '==', uid));
           taken = existing.docs.some(

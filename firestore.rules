@@ -328,7 +328,10 @@ service cloud.firestore {
       allow create: if isEmailVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
-        && hasCustomerKeys(incoming())
+        // FR-09 stage 1: an older app may still create a customer without
+        // lookup keys; any keys sent must match. Require them in a later
+        // release, once every client sends them (docs/LEDGER_INDEX.md).
+        && customerKeysOk(incoming())
         && !('archived' in incoming())
         && !('archivedAt' in incoming())
         && incoming().createdAt == request.time
