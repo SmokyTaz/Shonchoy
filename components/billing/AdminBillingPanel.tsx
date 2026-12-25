@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Locale } from '../../types';
 import { formatBDT } from '../../i18n';
 import { PLANS, type PlanId } from '../../domain/billing';
@@ -30,6 +30,7 @@ const COPY = {
       `Record ${amount} from ${shop} for ${periods} × ${plan}? This extends their subscription and cannot be undone here.`,
     recorded: (date: string) => `Recorded. Paid until ${date}.`,
     already: 'This payment was already recorded.',
+    mismatch: (expected: string) => `The amount must be exactly ${expected} for this plan and length. Settle a partial or extra payment with the shop before recording it.`,
   },
   bn: {
     title: 'অপারেটর: দোকানের পরিশোধ লিখুন',
@@ -53,6 +54,7 @@ const COPY = {
       `${shop} থেকে ${periods} × ${plan} সাবস্ক্রিপশনের জন্য ${amount} লিখবেন? এতে তাদের মেয়াদ বাড়বে এবং এখান থেকে ফেরানো যাবে না।`,
     recorded: (date: string) => `লেখা হয়েছে। ${date} পর্যন্ত পরিশোধ করা।`,
     already: 'এই পরিশোধ আগেই লেখা হয়েছে।',
+    mismatch: (expected: string) => `এই প্ল্যান ও মেয়াদের জন্য টাকা ঠিক ${expected} হতে হবে। কম বা বেশি টাকা আগে দোকানের সাথে মিটিয়ে নিন, তারপর লিখুন।`,
   },
 } as const;
 
@@ -70,6 +72,11 @@ export const AdminBillingPanel: React.FC<{ locale: Locale; billing: BillingClien
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  // A payment covers whole periods at the plan's price, so the amount is known.
+  const expected = PLANS[plan].priceBdt * periods;
+  useEffect(() => {
+    setAmount(String(expected));
+  }, [expected]);
 
   const find = async () => {
     setBusy(true);
@@ -79,7 +86,7 @@ export const AdminBillingPanel: React.FC<{ locale: Locale; billing: BillingClien
       const found = await billing.lookup({ email: email.trim() });
       setShop(found);
       setPlan(found.plan ?? 'monthly');
-      setAmount('');
+      setAmount(String(PLANS[found.plan ?? 'monthly'].priceBdt * periods));
       setRequestId(crypto.randomUUID());
     } catch (error) {
       setMessage((error as { code?: string }).code === 'shonchoy/shop-not-found' ? ui.notFound : ui.failed);
@@ -92,6 +99,10 @@ export const AdminBillingPanel: React.FC<{ locale: Locale; billing: BillingClien
     if (!shop) return;
     const value = Number(amount);
     if (!Number.isFinite(value) || value < 0) return;
+    if (value !== expected) {
+      setMessage(ui.mismatch(formatBDT(expected)));
+      return;
+    }
     if (!window.confirm(ui.confirm(shop.businessName, PLANS[plan].name[locale], periods, formatBDT(value)))) return;
     setBusy(true);
     setMessage('');
@@ -108,10 +119,14 @@ export const AdminBillingPanel: React.FC<{ locale: Locale; billing: BillingClien
       setShop(result);
       setMessage(result.replayed ? ui.already : ui.recorded(billingDate(result.paidUntil, locale)));
       setRequestId(crypto.randomUUID());
-      setAmount('');
+      setAmount(String(expected));
       setReference('');
-    } catch {
-      setMessage(ui.failed);
+    } catch (error) {
+      setMessage(
+        (error as { code?: string }).code === 'shonchoy/billing-amount-mismatch'
+          ? ui.mismatch(formatBDT(expected))
+          : ui.failed
+      );
     } finally {
       setBusy(false);
     }

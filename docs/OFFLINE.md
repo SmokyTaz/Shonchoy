@@ -65,10 +65,24 @@ sale waits for a decision on the device.
 | --- | --- | --- |
 | App files | Cache Storage `shonchoy-shell-v1` | Replaced on each online visit after a deploy. |
 | Shop data copy | IndexedDB (Firestore persistence, hosted builds only) | On sign-out (the page reloads). |
-| Waiting sales | localStorage `shonchoy_outbox_v1_<uid>` | When sent, or removed by the person. Kept on sign-out so no sale is lost; warned before signing out. |
+| Waiting sales | localStorage `shonchoy_outbox_v1_<uid>` | When sent, or removed by the person. On sign-out the app first tries to send them, then asks: keep them for this account on this device, or delete them from the device. |
 
 At most 200 sales wait per account on one device; past that the till asks for a
 connection instead of saving more.
+
+## Privacy and safety of waiting sales (Fahad's review, FR-08)
+
+**Threat model.** The risk is a phone or computer that more than one person uses, or that is lost. Waiting sales sit in the browser's localStorage, which anyone who can open that browser profile can read with developer tools. Shonchoy does not encrypt them, because the key would have to live in the same browser; the protection is the device's own lock and keeping as little as possible.
+
+**What is kept.** For each waiting sale: the request id, the shop, the item ids and quantities, whether it was paid and how, the transaction id, the agreed total, and the customer's id. A sale to a customer not yet saved keeps the name and phone (the server needs them to find or create the customer). Email and address are never kept on the device; add them from the Customers screen later.
+
+**Shared devices.** Each account has its own queue, so the next person signing in with a different account does not see or send someone else's sales. On sign-out with unsent sales the app tries to send them, then asks whether to keep them for this account or delete them. On a shared phone, delete them, or send them first.
+
+**Retention.** A waiting sale is sent as soon as the connection is back. A sale older than 7 days is not sent by itself, because stock and prices may have changed: it shows as needing a look, and the owner sends it anyway or removes it. Nothing is deleted without someone choosing to.
+
+**Duplicates and losses.** Each sale keeps its request id, so sending it again after a lost reply returns the same invoice instead of a second sale. A network or server failure (including the server not being able to check billing) keeps the sale for later; a refusal (stock, price, access, consent) shows it for the person to fix. A full queue (200 sales) refuses new offline sales rather than dropping old ones.
+
+**Not yet tested.** Replay has been tested in unit tests and the browser tests' simulated offline mode, not on a real phone losing and regaining signal. Do that in the staging rehearsal (runbook section 5, row 4).
 
 ## Service worker
 

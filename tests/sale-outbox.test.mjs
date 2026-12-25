@@ -5,6 +5,7 @@ import {
   heldQuantities,
   isRetryableSendError,
   OUTBOX_LIMIT,
+  OUTBOX_MAX_AGE_DAYS,
   OutboxFullError,
   outboxKey,
   outboxSaleFrom,
@@ -234,4 +235,55 @@ test('a queued sale is sent with the shop header of the shop it was made in', as
     globalThis.fetch = realFetch;
     bindLedgerShop(null);
   }
+});
+
+
+test('FR-08: only what the server needs is kept on the device; email and address never are', () => {
+  const store = memoryStorage();
+  const outbox = createSaleOutbox({ uid: 'cashier-1', storage: store });
+  const newCustomer = sale('req-new', {
+    customerName: 'Rahim', customerPhone: '01700000001', customerEmail: 'rahim@example.test', customerAddress: 'House 1, Dhaka',
+  });
+  assert.equal(newCustomer.body.customerPhone, '01700000001', 'phone is kept to match the customer');
+  assert.equal('customerEmail' in newCustomer.body, false);
+  assert.equal('customerAddress' in newCustomer.body, false);
+  const known = sale('req-known', { customerId: 'cust-1', customerName: 'Rahim', customerPhone: '01700000001' });
+  assert.equal(known.body.customerId, 'cust-1');
+  assert.equal('customerPhone' in known.body, false, 'a known customer needs only the id');
+  outbox.add(newCustomer);
+  outbox.add(known);
+  const raw = store.getItem(outboxKey('cashier-1'));
+  assert.equal(raw.includes('rahim@example.test'), false);
+  assert.equal(raw.includes('House 1'), false);
+});
+
+test('FR-08: a sale older than the limit is held for review, sent only on an explicit retry, never dropped', async () => {
+  const store = memoryStorage();
+  let clock = new Date('2026-12-01T05:00:00Z');
+  const outbox = createSaleOutbox({ uid: 'cashier-1', storage: store, now: () => clock });
+  outbox.add(sale('old-1'));
+  clock = new Date(clock.getTime() + (OUTBOX_MAX_AGE_DAYS + 1) * 86_400_000);
+  outbox.add(sale('new-1'));
+  const sent = [];
+  const send = async (body) => { sent.push(body.requestId); return { invoiceId: `inv-${body.requestId}`, invoiceNumber: 'INV-1' }; };
+  const report = await outbox.flush(send);
+  assert.deepEqual(sent, ['new-1'], 'the fresh sale goes; the old one waits');
+  assert.equal(report.refused[0].lastError.code, 'shonchoy/offline-sale-stale');
+  assert.deepEqual(outbox.list().map((e) => [e.id, e.status]), [['old-1', 'needs-attention']]);
+  outbox.retry('old-1');
+  await outbox.flush(send);
+  assert.deepEqual(sent, ['new-1', 'old-1'], 'sent once the owner chose to');
+  assert.equal(outbox.count(), 0);
+});
+
+test('FR-08: deleting all unsent sales on sign-out clears this account only', () => {
+  const store = memoryStorage();
+  const mine = createSaleOutbox({ uid: 'cashier-1', storage: store });
+  const theirs = createSaleOutbox({ uid: 'cashier-2', storage: store });
+  mine.add(sale('a'));
+  theirs.add(sale('b'));
+  mine.discardAll();
+  assert.equal(mine.count(), 0);
+  assert.equal(store.getItem(outboxKey('cashier-1')), null);
+  assert.equal(theirs.count(), 1);
 });

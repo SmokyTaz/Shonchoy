@@ -225,7 +225,13 @@ test('rules keep client-written customer keys equal to their fields', async () =
     const good = { name: 'Nadia Islam', phone: '+880 1811-222333', email: 'Nadia@Shop.com' };
     await setDoc(doc(client, 'customers', `cust-good-${uid}`), { ...base(good), ...customerKeys(good) });
 
-    await assert.rejects(setDoc(doc(client, 'customers', `cust-nokeys-${uid}`), base(good)), denied);
+    // FR-09 stage 1: an older app may create a customer with no keys at all,
+    // but a partial or wrong set of keys is still refused.
+    await setDoc(doc(client, 'customers', `cust-nokeys-${uid}`), base(good));
+    await assert.rejects(
+      setDoc(doc(client, 'customers', `cust-partial-${uid}`), { ...base(good), nameKey: 'nadia islam' }),
+      denied
+    );
     await assert.rejects(
       setDoc(doc(client, 'customers', `cust-badphone-${uid}`), {
         ...base(good),
@@ -277,4 +283,74 @@ test('rules keep client-written customer keys equal to their fields', async () =
     await terminate(client).catch(() => undefined);
     await deleteApp(app).catch(() => undefined);
   }
+});
+
+
+test('FR-09: a customer saved without keys after the backfill is still matched, not duplicated', async () => {
+  resetLedgerIndexCache();
+  const { db, store } = adminStore();
+  const owner = `owner-${crypto.randomUUID()}`;
+  await db.doc(`users/${owner}`).set({ invoicePrefix: 'INV-2026' });
+  const itemId = await seedItem(db, owner, { name: 'Tea', sku: 'TEA-1', quantity: 20, price: 50 });
+  await store.createSale(owner, {
+    requestId: 'compat-1', customerName: 'Walk-in', items: [{ itemId, quantity: 1 }], paid: false,
+  });
+  assert.equal((await db.doc(`users/${owner}/counters/ledgerIndex`).get()).data()?.version, 1);
+  // An older app (or a rolled-back server) writes a customer with no keys.
+  const sumiId = await seedLegacyCustomer(db, owner, { name: 'Sumi Akter', phone: '01755000777' });
+  const sale = await store.createSale(owner, {
+    requestId: 'compat-2', customerName: 'Sumi Akter', customerPhone: '+880 1755-000777',
+    items: [{ itemId, quantity: 1 }], paid: false,
+  });
+  const invoice = (await db.collection('invoices').doc(sale.invoiceId).get()).data();
+  assert.equal(invoice.customerId, sumiId, 'the existing customer is found by the full read');
+  const sumis = await db.collection('customers').where('ownerId', '==', owner).where('phone', '==', '01755000777').get();
+  assert.equal(sumis.size, 1, 'no duplicate customer');
+});
+
+test('FR-09: an item saved without a SKU key after the backfill still blocks the same SKU', async () => {
+  resetLedgerIndexCache();
+  const { db, store } = adminStore();
+  const owner = `owner-${crypto.randomUUID()}`;
+  await store.createItem(owner, { requestId: 'sku-a', name: 'Salt', sku: 'SALT-1', quantity: 1, price: 30 });
+  // A rolled-back server saved this item without reserving its SKU key.
+  await seedItem(db, owner, { name: 'Sugar', sku: 'SUGAR-1', quantity: 5, price: 120 });
+  await seedItem(db, owner, { name: 'Flour', sku: 'flour-2kg', quantity: 5, price: 140 });
+  await assert.rejects(
+    store.createItem(owner, { requestId: 'sku-b', name: 'Sugar again', sku: 'sugar-1', quantity: 1, price: 1 }),
+    code('shonchoy/sku-conflict')
+  );
+  await assert.rejects(
+    store.createItem(owner, { requestId: 'sku-c', name: 'Flour again', sku: 'flour-2kg', quantity: 1, price: 1 }),
+    code('shonchoy/sku-conflict')
+  );
+});
+
+test('FR-09: two servers backfilling at once agree, and legacy duplicate SKUs are recorded', async () => {
+  resetLedgerIndexCache();
+  const first = adminStore();
+  const second = adminStore();
+  const owner = `owner-${crypto.randomUUID()}`;
+  await first.db.doc(`users/${owner}`).set({ invoicePrefix: 'INV-2026' });
+  const a = await seedItem(first.db, owner, { name: 'Oil A', sku: 'OIL-1L', quantity: 5, price: 190 });
+  const b = await seedItem(first.db, owner, { name: 'Oil B', sku: 'oil-1l', quantity: 5, price: 190 });
+  await seedItem(first.db, owner, { name: 'Soap', sku: 'SOAP-1', quantity: 5, price: 40 });
+  for (let i = 0; i < 6; i += 1) {
+    await seedLegacyCustomer(first.db, owner, { name: `Buyer ${i}`, phone: `0171100000${i}` });
+  }
+  // Both instances start a sale for the same un-indexed owner at the same moment.
+  const results = await Promise.allSettled([
+    first.store.createSale(owner, { requestId: 'race-1', customerName: 'Buyer 1', customerPhone: '01711000001', items: [{ itemId: a, quantity: 1 }], paid: false }),
+    second.store.createSale(owner, { requestId: 'race-2', customerName: 'Buyer 2', customerPhone: '01711000002', items: [{ itemId: b, quantity: 1 }], paid: false }),
+  ]);
+  for (const r of results) assert.equal(r.status, 'fulfilled', String(r.reason));
+  const marker = (await first.db.doc(`users/${owner}/counters/ledgerIndex`).get()).data();
+  assert.equal(marker.version, 1);
+  assert.equal(marker.duplicateSkuCount, 1);
+  assert.deepEqual(marker.duplicateSkus, ['OIL-1L']);
+  const customers = await first.db.collection('customers').where('ownerId', '==', owner).get();
+  assert.equal(customers.size, 6, 'no customer was duplicated by the race');
+  for (const c of customers.docs) assert.equal(typeof c.data().phoneKey, 'string', `${c.id} indexed`);
+  const keys = await first.db.collection(`users/${owner}/skuKeys`).get();
+  assert.equal(keys.size, 2, 'one key per distinct SKU');
 });

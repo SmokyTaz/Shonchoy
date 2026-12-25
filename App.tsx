@@ -372,16 +372,25 @@ function OwnerStore({ user, session, staff, onSessionChanged, locale, handleTogg
   const workspaceEnabled = isOwner && isWorkspaceScreensEnabled(profile);
 
   const handleSignOut = async () => {
-    const unsent = saleOutbox.entries.length;
-    if (
-      unsent &&
-      !window.confirm(
+    // FR-08: unsent sales never stay on a device silently. Try to send them,
+    // then ask: keep them for this account here, or delete them from the device.
+    if (saleOutbox.entries.length && saleOutbox.online) await saleOutbox.sendNow().catch(() => {});
+    const unsent = saleOutbox.outbox.count();
+    if (unsent) {
+      const keep = window.confirm(
         locale === 'bn'
-          ? `${unsent}টি বিক্রি এখনো এই ডিভাইস থেকে পাঠানো হয়নি। এই অ্যাকাউন্টে আবার সাইন ইন করলে পাঠানো হবে। তবুও সাইন আউট করবেন?`
-          : `${unsent} sale${unsent === 1 ? ' has' : 's have'} not been sent from this device yet. They will be sent the next time this account signs in here. Sign out anyway?`
-      )
-    ) {
-      return;
+          ? `${unsent}টি বিক্রি এখনো পাঠানো হয়নি। এই ডিভাইসে রেখে সাইন আউট করবেন? এই অ্যাকাউন্টে এখানে আবার সাইন ইন করলে পাঠানো হবে।\n\nঅন্য অপশন দেখতে বাতিল চাপুন।`
+          : `${unsent} sale${unsent === 1 ? ' has' : 's have'} not been sent yet. Sign out and keep ${unsent === 1 ? 'it' : 'them'} on this device? ${unsent === 1 ? 'It' : 'They'} will be sent the next time this account signs in here.\n\nPress Cancel for other choices.`
+      );
+      if (!keep) {
+        const remove = window.confirm(
+          locale === 'bn'
+            ? `এই ডিভাইস থেকে ${unsent}টি না-পাঠানো বিক্রি মুছে সাইন আউট করবেন? এগুলো কখনো খাতায় উঠবে না। শেয়ার করা ফোনে এটি বেছে নিন।\n\nসাইন ইন থাকতে বাতিল চাপুন।`
+            : `Delete the ${unsent} unsent sale${unsent === 1 ? '' : 's'} from this device and sign out? ${unsent === 1 ? 'It' : 'They'} will never be recorded. Choose this on a shared phone.\n\nPress Cancel to stay signed in.`
+        );
+        if (!remove) return;
+        saleOutbox.discardAll();
+      }
     }
     try {
       await signOutWorkspace();

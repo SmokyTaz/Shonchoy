@@ -89,5 +89,6 @@ export function useSaleOutbox(uid: string, send: SendFn, onSent?: (count: number
       void sendNow();
     },
     discard: (id: string) => outbox.discard(id),
+    discardAll: () => outbox.discardAll(),
   };
 }

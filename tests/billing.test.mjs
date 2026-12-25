@@ -135,12 +135,12 @@ const requireAuth = (req, res, next) => {
 };
 const pass = (_req, _res, next) => next();
 
-function setup({ billingStore = createMemoryBillingStore() } = {}) {
+function setup({ billingStore = createMemoryBillingStore(), guardOptions = {} } = {}) {
   let now = START;
   const clock = () => now;
   const staffStore = createMemoryStaffStore();
   const resolver = createShopResolver({ store: staffStore });
-  const guard = createBillingGuard({ store: billingStore, now: clock, cacheMs: 0 });
+  const guard = createBillingGuard({ store: billingStore, now: clock, cacheMs: 0, ...guardOptions });
   const calls = [];
   const app = express();
   app.use(express.json());
@@ -320,9 +320,26 @@ test('only the operator records payments; recording is idempotent and reopens th
     assert.equal((await call('POST', '/api/v1/billing/admin/lookup', 'operator', { email: 'nobody@example.test' })).status, 404);
     assert.equal((await call('POST', '/api/v1/billing/admin/lookup', 'operator', { email: 'x', ownerId: 'y' })).status, 400);
 
-    for (const bad of [{ periods: 0 }, { periods: 13 }, { plan: 'pro' }, { extra: 1 }, { requestId: 'short' }, { amount: -1 }]) {
+    for (const bad of [
+      { periods: 0 }, { periods: 13 }, { plan: 'pro' }, { extra: 1 }, { requestId: 'short' }, { amount: -1 },
+      { amount: 0 }, { amount: 500.5 },
+    ]) {
       assert.equal((await call('POST', '/api/v1/billing/admin/payments', 'operator', { ...payment, ...bad })).status, 400, JSON.stringify(bad));
     }
+    // FR-05: only the exact price for the plan and length opens the books; zero,
+    // partial and extra payments are refused and change nothing.
+    for (const [bad, expected] of [
+      [{ amount: 250 }, 500],
+      [{ amount: 600 }, 500],
+      [{ periods: 2, amount: 500 }, 1000],
+      [{ plan: 'yearly', amount: 500 }, 5000],
+    ]) {
+      const refused = await call('POST', '/api/v1/billing/admin/payments', 'operator', { ...payment, ...bad });
+      assert.equal(refused.status, 400, JSON.stringify(bad));
+      assert.equal(refused.body.code, 'shonchoy/billing-amount-mismatch');
+      assert.equal(refused.body.details.expected, expected);
+    }
+    assert.equal((await call('POST', '/api/v1/billing/admin/lookup', 'operator', { email: 'karim@example.test' })).body.status, 'read-only', 'refused payments change nothing');
     assert.equal((await call('POST', '/api/v1/billing/admin/payments', 'operator', { ...payment, ownerId: 'ghost' })).status, 404);
 
     const recorded = await call('POST', '/api/v1/billing/admin/payments', 'operator', payment);
@@ -336,6 +353,11 @@ test('only the operator records payments; recording is idempotent and reopens th
     const again = await call('POST', '/api/v1/billing/admin/payments', 'operator', payment);
     assert.equal(again.body.replayed, true);
     assert.equal(again.body.paidUntil, recorded.body.paidUntil, 'a double press does not add a second month');
+    const reused = await call('POST', '/api/v1/billing/admin/payments', 'operator', {
+      ...payment, plan: 'yearly', amount: 5000,
+    });
+    assert.equal(reused.status, 409, 'a payment id cannot be reused for a different payment');
+    assert.equal(reused.body.code, 'shonchoy/billing-request-reused');
 
     assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0002'))).status, 200);
 
@@ -352,7 +374,7 @@ test('only the operator records payments; recording is idempotent and reopens th
   }
 });
 
-test('if billing cannot be read, the shop keeps selling and the error is reported', async () => {
+test('FR-06: if billing has never been read, money writes stop with 503; reads keep working', async () => {
   const broken = {
     ensure: async () => { throw new Error('firestore down'); },
     recordPayment: async () => { throw new Error('firestore down'); },
@@ -363,14 +385,70 @@ test('if billing cannot be read, the shop keeps selling and the error is reporte
   const call = caller(srv.base);
   try {
     reported.length = 0;
-    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0001'))).status, 200);
+    const sale = await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0001'));
+    assert.equal(sale.status, 503);
+    assert.equal(sale.body.code, 'shonchoy/billing-unavailable');
+    assert.equal(sale.headers.get('retry-after'), '30');
     assert.equal((await call('POST', '/api/v1/ledger/payments', 'karim', {
       invoiceId: 'inv-1', amount: 10, method: 'cash', transactionId: 'cash-1',
-    })).status, 200);
+    })).status, 503);
+    assert.deepEqual(env.calls, [], 'nothing reached the ledger');
     assert.ok(reported.some((line) => String(line).includes('billing-guard')));
+    assert.equal((await call('GET', '/api/v1/ledger/reports/day-end?day=2026-12-20', 'karim')).status, 200, 'reports still work');
     const view = await call('GET', '/api/v1/billing', 'karim');
     assert.equal(view.status, 503);
     assert.equal(view.body.code, 'shonchoy/unavailable');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('FR-06: a recent good read covers a short outage, a stale one does not, and recovery is automatic', async () => {
+  const memory = createMemoryBillingStore();
+  let down = false;
+  const flaky = {
+    ensure: async (...args) => { if (down) throw new Error('firestore down'); return memory.ensure(...args); },
+    recordPayment: (...args) => memory.recordPayment(...args),
+    history: (...args) => memory.history(...args),
+  };
+  const env = setup({ billingStore: flaky });
+  const srv = await listen(env.app);
+  const call = caller(srv.base);
+  try {
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0001'))).status, 200);
+    down = true;
+    env.setNow(new Date(START.getTime() + 9 * 60_000));
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0002'))).status, 200, 'within 10 minutes of a good read');
+    env.setNow(new Date(START.getTime() + 11 * 60_000));
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0003'))).status, 503, 'the last good read is too old');
+    down = false;
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0004'))).status, 200, 'recovers on the next read');
+    // A stale record still blocks an expired shop: the outage never unlocks it.
+    env.setNow(at(TRIAL_DAYS + 1));
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0005'))).status, 402);
+    down = true;
+    env.setNow(new Date(at(TRIAL_DAYS + 1).getTime() + 60_000));
+    assert.equal((await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0006'))).status, 402);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('FR-06: a billing read that hangs is treated as failed after the timeout', { timeout: 10_000 }, async () => {
+  const hanging = {
+    ensure: () => new Promise(() => {}),
+    recordPayment: async () => { throw new Error('unused'); },
+    history: async () => [],
+  };
+  const env = setup({ billingStore: hanging, guardOptions: { readTimeoutMs: 200 } });
+  const srv = await listen(env.app);
+  const call = caller(srv.base);
+  try {
+    const started = Date.now();
+    const sale = await call('POST', '/api/v1/ledger/sales', 'karim', saleBody('sale-0001'));
+    assert.equal(sale.status, 503);
+    assert.ok(Date.now() - started < 3_000, 'does not hang the till');
+    assert.deepEqual(env.calls, []);
   } finally {
     await srv.close();
   }

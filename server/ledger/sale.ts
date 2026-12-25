@@ -190,10 +190,16 @@ export async function createSale(
       phone: (input.customerPhone || '').trim(),
       email: (input.customerEmail || '').trim(),
     };
-    let customers: Customer[];
+    let customers: Customer[] = [];
     if (indexed) {
       customers = await candidateCustomers(tx, db, uid, matchInput);
-    } else {
+    }
+    // FR-09 compatibility: an older app, or a rolled-back server, can still save
+    // a customer without lookup keys, which the indexed reads cannot see. When
+    // they find no candidate (a new customer, or one written without keys), read
+    // the whole book as before, so a sale never misses an existing customer. An
+    // explicit customerId needs no fallback.
+    if (!indexed || (customers.length === 0 && !matchInput.customerId)) {
       // Not backfilled yet: read the whole book, as before the index existed.
       const customersSnap = await tx.get(
         db.collection('customers').where('ownerId', '==', uid)

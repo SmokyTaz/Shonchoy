@@ -30,7 +30,7 @@ import {
 } from './httpGuards.ts';
 import { createAdminLedgerStore } from './ledger/adminStore.ts';
 import { createLedgerLogger } from './ledger/log.ts';
-import { createFirestoreConsentStore, mountLegalRoutes, type ConsentStore } from './legal.ts';
+import { createConsentGuard, createFirestoreConsentStore, mountLegalRoutes, type ConsentStore } from './legal.ts';
 import {
   billingConfigFromEnv,
   createBillingGuard,
@@ -321,10 +321,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     cspReportIntake()
   );
 
+  const consentStore = options.consentStore ?? createFirestoreConsentStore(boot.database);
+  const consentGuard = createConsentGuard({ store: consentStore });
+
   app.post(
     '/api/v1/restore',
     requireAuth,
     perOwner(10 * 60_000, 5, 'restore', 'fail-closed'),
+    consentGuard.requireConsent,
     express.json({ limit: '4mb' }),
     async (req: AuthRequest, res) => {
       if (!req.user?.email_verified) {
@@ -356,7 +360,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     app,
     requireAuth,
     limiter: perOwner(60_000, 30, 'legal', 'fail-open'),
-    store: options.consentStore ?? createFirestoreConsentStore(boot.database),
+    store: consentStore,
+    guard: consentGuard,
   });
 
   const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
@@ -407,7 +412,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     app,
     requireAuth,
     resolveShop: shopResolver.middleware,
-    writeGate: billingGuard.requireWritable,
+    writeGate: [consentGuard.requireConsent, billingGuard.requireWritable],
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {

@@ -5,6 +5,15 @@
  *
  * Entries are kept per signed-in account in localStorage. Nothing here is the
  * book of record: a sale counts only once the server has accepted it.
+ *
+ * Privacy and safety (Fahad's review, FR-08; threat model in docs/OFFLINE.md):
+ * - Only what the server needs to record the sale is kept: the customer's id,
+ *   or name and phone for matching. Email and address are never queued.
+ * - A sale older than OUTBOX_MAX_AGE_DAYS is not sent by itself; it waits for
+ *   the owner to send or remove it, because stock and prices may have moved.
+ * - Signing out asks what to do with unsent sales: keep them for this account,
+ *   or delete them from the device. Nothing is dropped without that choice.
+ * - Each entry keeps its requestId, so a resend never records a second sale.
  */
 
 export type OutboxSaleBody = {
@@ -21,6 +30,10 @@ export type OutboxSaleBody = {
   expectedTotal?: number;
 };
 
+/** A queued sale this old is held for the owner's review instead of being sent. */
+export const OUTBOX_MAX_AGE_DAYS = 7;
+const DAY_MS = 86_400_000;
+
 export type OutboxEntry = {
   id: string; // the sale's requestId
   shopId: string;
@@ -32,6 +45,8 @@ export type OutboxEntry = {
   attempts: number;
   lastError?: { code: string; message: string };
   invoiceNumber?: string;
+  /** Set when the owner chose to send a sale past OUTBOX_MAX_AGE_DAYS anyway. */
+  reviewed?: boolean;
 };
 
 export type SendResult = { invoiceId: string; invoiceNumber: string };
@@ -132,6 +147,10 @@ export function createSaleOutbox(deps: { uid: string; storage: StorageLike | nul
     discard(id: string) {
       write(read().filter((e) => e.id !== id));
     },
+    /** Delete every unsent sale of this account from the device (sign-out on a shared device). */
+    discardAll() {
+      write([]);
+    },
     /** Put a refused sale back in line, e.g. after the owner fixed the stock. */
     retry(id: string, options: { dropExpectedTotal?: boolean } = {}) {
       write(
@@ -141,7 +160,7 @@ export function createSaleOutbox(deps: { uid: string; storage: StorageLike | nul
           // Sending without the agreed total lets the server charge today's
           // price. Only on the person's explicit choice in the waiting list.
           if (options.dropExpectedTotal) delete body.expectedTotal;
-          return { ...e, body, status: 'waiting' as const, lastError: undefined };
+          return { ...e, body, status: 'waiting' as const, lastError: undefined, reviewed: true };
         })
       );
     },
@@ -156,6 +175,20 @@ export function createSaleOutbox(deps: { uid: string; storage: StorageLike | nul
         const report: FlushReport = { sent: [], refused: [], stoppedEarly: false };
         for (const entry of read()) {
           if (entry.status !== 'waiting') continue;
+          const ageMs = now().getTime() - Date.parse(entry.savedAt);
+          if (!entry.reviewed && Number.isFinite(ageMs) && ageMs > OUTBOX_MAX_AGE_DAYS * DAY_MS) {
+            const held = {
+              ...entry,
+              status: 'needs-attention' as const,
+              lastError: {
+                code: 'shonchoy/offline-sale-stale',
+                message: `Saved more than ${OUTBOX_MAX_AGE_DAYS} days ago. Check it, then send or remove it.`,
+              },
+            };
+            write(read().map((e) => (e.id === entry.id ? held : e)));
+            report.refused.push(held);
+            continue;
+          }
           try {
             const result = await send(entry.body, entry.shopId);
             report.sent.push(result);
@@ -239,9 +272,9 @@ export function outboxSaleFrom(
     expectedTotal: sale.expectedTotal ?? total,
   };
   if (sale.customerId) body.customerId = sale.customerId;
-  if (sale.customerPhone) body.customerPhone = sale.customerPhone;
-  if (sale.customerEmail) body.customerEmail = sale.customerEmail;
-  if (sale.customerAddress) body.customerAddress = sale.customerAddress;
+  // Phone is kept only when there is no customer id, to match the right
+  // customer on the server. Email and address never go on the device (FR-08).
+  else if (sale.customerPhone) body.customerPhone = sale.customerPhone;
   if (sale.paymentMethod) body.paymentMethod = sale.paymentMethod;
   if (sale.transactionId) body.transactionId = sale.transactionId;
   return {

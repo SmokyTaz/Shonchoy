@@ -73,6 +73,61 @@ export function createFirestoreConsentStore(db: Firestore): ConsentStore {
 
 type AuthRequest = Request & { user?: { uid?: string; email_verified?: boolean } };
 
+/** How long one server instance trusts that a user accepted the current version. */
+export const CONSENT_CACHE_MS = 10 * 60_000;
+
+/**
+ * Server-side enforcement of the consent screen (Fahad's review, FR-10): every
+ * ledger write and restore checks that the signed-in person, owner or cashier,
+ * has accepted the current LEGAL_VERSION. A changed version is a new key, so
+ * an old acceptance never counts. Only acceptances are cached, briefly; a
+ * missing one is read again each time. If the record cannot be read the write
+ * is refused (503), so nothing is saved for someone who may not have agreed.
+ */
+export function createConsentGuard(options: {
+  store: ConsentStore;
+  version?: string;
+  now?: () => number;
+  cacheMs?: number;
+}) {
+  const version = options.version ?? LEGAL_VERSION;
+  const now = options.now ?? Date.now;
+  const cacheMs = options.cacheMs ?? CONSENT_CACHE_MS;
+  const accepted = new Map<string, number>();
+  const remember = (uid: string) => {
+    if (accepted.size > 10_000) accepted.clear();
+    accepted.set(uid, now() + cacheMs);
+  };
+  return {
+    remember,
+    requireConsent: (async (req: AuthRequest, res: Response, next: NextFunction) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ error: 'Unauthorized: Missing authentication token.', code: 'shonchoy/unauthorized' });
+      }
+      if ((accepted.get(uid) ?? 0) > now()) return next();
+      let record: ConsentRecord | null;
+      try {
+        record = await options.store.get(uid, version);
+      } catch (error) {
+        captureServerError(error, { route: 'consent-guard', status: 503, uid });
+        return res.status(503).json({ error: 'Could not reach the account service. Please try again.', code: 'shonchoy/unavailable' });
+      }
+      if (!record) {
+        return res.status(403).json({
+          error: 'Please read and accept the current Terms and Privacy Policy before making changes.',
+          code: 'shonchoy/consent-required',
+          version,
+        });
+      }
+      remember(uid);
+      return next();
+    }) as RequestHandler,
+  };
+}
+
+export type ConsentGuard = ReturnType<typeof createConsentGuard>;
+
 function requireVerifiedOwner(req: AuthRequest, res: Response, next: NextFunction) {
   if (!req.user?.uid) {
     return res.status(401).json({ error: 'Unauthorized: Missing authentication token.', code: 'shonchoy/unauthorized' });
@@ -97,6 +152,8 @@ export function mountLegalRoutes(deps: {
   store: ConsentStore;
   version?: string;
   now?: () => Date;
+  /** Told about each acceptance, so this instance lets the person write at once. */
+  guard?: ConsentGuard;
 }): void {
   const { app, requireAuth, limiter, store } = deps;
   const version = deps.version ?? LEGAL_VERSION;
@@ -135,6 +192,7 @@ export function mountLegalRoutes(deps: {
     }
     try {
       const record = await store.accept(req.user!.uid!, version, body.locale, now());
+      deps.guard?.remember(req.user!.uid!);
       return res.json({ version, accepted: true, acceptedAt: record.acceptedAt });
     } catch (error) {
       return failed(res, error, req);

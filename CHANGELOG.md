@@ -4,6 +4,15 @@ All notable changes to Shonchoy are listed here, newest first, in the style of [
 
 ## [Unreleased]
 
+### Fixed
+- Fahad's 11 Dec review of the fork (docs/FINANCIAL_RISK_REGISTER.md):
+  - **FR-05:** subscription payments must equal the plan's price times the periods. Zero, partial and extra payments are refused and change nothing, and a reused payment id for a different payment answers 409.
+  - **FR-06:** if billing cannot be read (error or 3 s timeout), only a good read from the last 10 minutes lets money writes through; otherwise they answer 503 and save nothing. An outage never unlocks an expired shop.
+  - **FR-10:** every ledger write and restore checks on the server that the person accepted the current terms (403 `consent-required`).
+  - **FR-07:** a removed cashier is refused on every server instance at the next call; no membership cache.
+  - **FR-08:** waiting offline sales keep no email or address, and keep the phone only without a customer id. Sales older than 7 days wait for review. Sign-out asks whether to keep unsent sales or delete them. See the threat model in [offline](docs/OFFLINE.md).
+  - **FR-09:** staged lookup-index rollout. Keyless customers from older apps are accepted and still matched, a SKU with no key is still checked, legacy duplicate SKUs are recorded on the marker, and a two-server backfill race is tested. See [ledger index](docs/LEDGER_INDEX.md).
+
 ### Added
 - Synced the fork with upstream `main` at `58859bf` (22 Dec 2026): VAT default zero, stock count compare-and-set, cancel confirmation dialog, forbid archived customer create, rate-limit store timeout, offline invariants `--file`, finance fail-closed fixes. Conflicts with the fork's staff, offline, rate-limit and ledger-index work resolved keeping both sides; see the sync pull request. The consent, billing and staff routes now fail open on a limiter outage (still capped per instance): with upstream's 1.5 s limiter timeout, the first request after a cold start answered 503 and owners saw a retry screen instead of the terms.
 - Final terms and privacy (fork): refunds, data after an account closes, limits of liability, and law and disputes added in Bangla and English; the draft notice is removed and `LEGAL_VERSION` is `2026-12-11`, so every owner accepts the final text once. Approved by the team, not reviewed by a lawyer. The launch decisions are recorded in the runbook, and [Fahad's handover](docs/FAHAD_HANDOVER.md) lists the hosted steps that are his. See [legal](docs/LEGAL.md).

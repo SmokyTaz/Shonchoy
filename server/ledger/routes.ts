@@ -48,7 +48,8 @@ export type LedgerRouterDeps = {
    * paid period and grace have ended, the books are read-only. Reports never
    * pass it, so a shop can always see and download its own records.
    */
-  writeGate?: RequestHandler;
+  /** Checks run before every write, after the shop is resolved (consent, billing). */
+  writeGate?: RequestHandler | RequestHandler[];
 };
 
 const ownShop: RequestHandler = (req, _res, next) => {
@@ -180,7 +181,7 @@ export function mountLedgerRoutes(deps: LedgerRouterDeps): void {
     requireRole(...roles),
     limiter,
   ];
-  const writeGate = deps.writeGate ? [deps.writeGate] : [];
+  const writeGate = deps.writeGate ? [deps.writeGate].flat() : [];
   const writing = (limiter: RequestHandler, roles: StaffRole[] = OWNER) => [
     ...gate(limiter, roles),
     ...writeGate,

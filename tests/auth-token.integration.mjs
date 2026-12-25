@@ -7,6 +7,7 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createApp } from '../server/app.ts';
+import { LEGAL_VERSION } from '../domain/legal.ts';
 import { createMemoryRateLimitStore } from '../server/httpGuards.ts';
 import { dhakaDay } from '../services/dayEndReport.ts';
 
@@ -150,6 +151,23 @@ test('Auth emulator tokens: valid sale, 401/403 cases, and cross-owner not-found
     body: JSON.stringify(saleBody),
   });
   assert.equal(unverifiedRes.status, 403);
+
+  // FR-10: a verified owner who has not accepted the current terms cannot write.
+  const noConsent = await fetch(`${http.url}/api/v1/ledger/sales`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerA.idToken}` },
+    body: JSON.stringify(saleBody),
+  });
+  assert.equal(noConsent.status, 403);
+  assert.equal((await noConsent.json()).code, 'shonchoy/consent-required');
+  for (const owner of [ownerA, ownerB]) {
+    const accepted = await fetch(`${http.url}/api/v1/legal/consent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${owner.idToken}` },
+      body: JSON.stringify({ version: LEGAL_VERSION, locale: 'en' }),
+    });
+    assert.equal(accepted.status, 200);
+  }
 
   const ok = await fetch(`${http.url}/api/v1/ledger/sales`, {
     method: 'POST',
