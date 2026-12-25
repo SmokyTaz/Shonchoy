@@ -28,6 +28,11 @@ test('stock count: a sale between opening the count and saving returns 409 and k
     adminApp,
     database: adminDb,
     rateLimitStore: createMemoryRateLimitStore(),
+    // The synthetic owner has accepted the current terms (FR-10 consent guard).
+    consentStore: {
+      get: async (_uid, version) => ({ version, locale: 'en', acceptedAt: '2026-12-25T00:00:00.000Z' }),
+      accept: async (_uid, version, locale) => ({ version, locale, acceptedAt: '2026-12-25T00:00:00.000Z' }),
+    },
     serveSpa: false,
     // Synthetic verified owner; real token verification is covered by auth-token.integration.mjs.
     adminAuth: { verifyIdToken: async () => ({ uid, email_verified: true }) },

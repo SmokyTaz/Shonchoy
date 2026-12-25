@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { LEGAL_TEXT_IS_DRAFT, LEGAL_VERSION, initialLegalLocale, isLegalLocale } from '../domain/legal.ts';
-import { createMemoryConsentStore, mountLegalRoutes } from '../server/legal.ts';
+import { createConsentGuard, createMemoryConsentStore, mountLegalRoutes } from '../server/legal.ts';
 import { createErrorReporter, resolveObservabilityConfig, setErrorReporter } from '../server/observability.ts';
 import { createConsentClient, consentCacheKey, gateStateAfterCheck } from '../services/legalConsent.ts';
 import { consentSummary, privacyPolicy, termsOfService } from '../components/legal/legalContent.ts';
@@ -199,4 +199,83 @@ test('legal pages pick their language from ?lang, then the saved choice, then Ba
   assert.equal(isLegalLocale('bn'), true);
   assert.equal(isLegalLocale('BN'), false);
   assert.match(LEGAL_VERSION, /^[A-Za-z0-9-]{1,64}$/, 'the version doubles as a Firestore document id');
+});
+
+
+test('FR-10: the server refuses writes from anyone who has not accepted the current version', async () => {
+  const store = createMemoryConsentStore();
+  let clock = 1_000_000;
+  const guard = createConsentGuard({ store, version: 'v2', now: () => clock, cacheMs: 60_000 });
+  const app = express();
+  app.use(express.json());
+  const requireAuth = (req, res, next) => {
+    const uid = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+    if (!uid) return res.status(401).json({ error: 'Unauthorized' });
+    req.user = { uid, email_verified: true };
+    return next();
+  };
+  mountLegalRoutes({ app, requireAuth, limiter: (_q, _s, n) => n(), store, version: 'v2', guard });
+  let writes = 0;
+  app.post('/write', requireAuth, guard.requireConsent, (_req, res) => { writes += 1; res.json({ ok: true }); });
+  const srv = await listen(app);
+  const post = (path, uid, body) =>
+    fetch(`${srv.base}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${uid}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+  try {
+    const refused = await post('/write', 'cashier-1');
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await refused.json(), {
+      error: 'Please read and accept the current Terms and Privacy Policy before making changes.',
+      code: 'shonchoy/consent-required',
+      version: 'v2',
+    });
+    // An acceptance of an older version does not count.
+    await store.accept('cashier-1', 'v1', 'bn', new Date());
+    assert.equal((await post('/write', 'cashier-1')).status, 403);
+    // Accepting the current version through the API lets them write at once.
+    assert.equal((await post('/api/v1/legal/consent', 'cashier-1', { version: 'v2', locale: 'bn' })).status, 200);
+    assert.equal((await post('/write', 'cashier-1')).status, 200);
+    // An acceptance written by another server instance is found on the next read.
+    await store.accept('owner-2', 'v2', 'en', new Date());
+    assert.equal((await post('/write', 'owner-2')).status, 200);
+    assert.equal(writes, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('FR-10: if acceptances cannot be read, writes are refused unless this server saw a recent acceptance', async () => {
+  let down = false;
+  const memory = createMemoryConsentStore();
+  const store = {
+    get: async (...args) => { if (down) throw new Error('firestore down'); return memory.get(...args); },
+    accept: (...args) => memory.accept(...args),
+  };
+  let clock = 0;
+  const guard = createConsentGuard({ store, version: 'v1', now: () => clock, cacheMs: 1_000 });
+  const run = (uid) =>
+    new Promise((resolve) => {
+      const res = {
+        statusCode: 200,
+        status(code) { this.statusCode = code; return this; },
+        json(body) { resolve({ status: this.statusCode, body }); return this; },
+      };
+      guard.requireConsent({ user: { uid } }, res, () => resolve({ status: 'next' }));
+    });
+  await memory.accept('owner-1', 'v1', 'bn', new Date());
+  assert.equal((await run('owner-1')).status, 'next');
+  down = true;
+  clock = 500;
+  assert.equal((await run('owner-1')).status, 'next', 'a fresh acceptance is cached briefly');
+  clock = 2_000;
+  const refused = await run('owner-1');
+  assert.equal(refused.status, 503);
+  assert.equal(refused.body.code, 'shonchoy/unavailable');
+  assert.equal((await run('owner-2')).status, 503);
+  down = false;
+  assert.equal((await run('owner-1')).status, 'next', 'recovers on the next read');
+  assert.equal((await run('owner-2')).status, 403);
 });
