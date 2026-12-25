@@ -23,6 +23,7 @@ const COPY = {
     close: 'Close',
     savedAt: 'Saved',
     totalChanged: 'The price or stock changed since this sale was made.',
+    stale: 'Saved more than a week ago, so it was not sent by itself. Check the items and price, then send or remove it.',
   },
   bn: {
     offline: 'অফলাইন',
@@ -42,6 +43,7 @@ const COPY = {
     close: 'বন্ধ করুন',
     savedAt: 'রাখা হয়েছে',
     totalChanged: 'বিক্রির পর দাম বা স্টক বদলেছে।',
+    stale: 'এক সপ্তাহের বেশি আগে রাখা, তাই নিজে থেকে পাঠানো হয়নি। পণ্য ও দাম দেখে পাঠান বা সরিয়ে দিন।',
   },
 } as const;
 
@@ -136,7 +138,11 @@ export const SyncBadge: React.FC<{
                     <div className="mt-2">
                       <p className="text-sm font-medium text-red-700">
                         {copy.refused}:{' '}
-                        {PRICE_CODES.has(entry.lastError?.code ?? '') ? copy.totalChanged : entry.lastError?.message}
+                        {PRICE_CODES.has(entry.lastError?.code ?? '')
+                          ? copy.totalChanged
+                          : entry.lastError?.code === 'shonchoy/offline-sale-stale'
+                            ? copy.stale
+                            : entry.lastError?.message}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2">
                         {entry.lastError?.code === 'shonchoy/quick-sale-total-changed' ? (
