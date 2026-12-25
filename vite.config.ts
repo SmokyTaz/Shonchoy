@@ -24,13 +24,17 @@ export default defineConfig(({ mode }) => {
       FIREBASE_AUTH_EMULATOR_HOST: pick('FIREBASE_AUTH_EMULATOR_HOST'),
     });
   const stageProjectId = JSON.parse(define.__SHONCHOY_STAGE_PROJECT_ID__);
+  // Release id shown in error reports, so a crash can be tied to the deploy that caused it.
+  const release = (pick('SHONCHOY_RELEASE') || pick('VERCEL_GIT_COMMIT_SHA').slice(0, 12) || 'dev')
+    .replace(/[^A-Za-z0-9._-]/g, '')
+    .slice(0, 40);
   return {
-    define,
+    define: { ...define, __SHONCHOY_RELEASE__: JSON.stringify(release) },
     build: {
-      // Explicit budget: vendor splits keep every chunk under this except the
-      // Firestore SDK (509 kB raw / ~129 kB gzip), which ships as one module
-      // and cannot be split further without deferring Firestore altogether.
-      chunkSizeWarningLimit: 550,
+      // Explicit budget: vendor splits keep every app chunk under 550 kB
+      // (scripts/check-bundle-budget.mjs). The Firestore SDK ships as one
+      // module; with its offline cache it is ~605 kB raw / ~154 kB gzip.
+      chunkSizeWarningLimit: 640,
       rollupOptions: {
         output: {
           manualChunks(id) {

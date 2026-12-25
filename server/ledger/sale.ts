@@ -1,3 +1,4 @@
+import { actorFields } from './actor.ts';
 import { randomUUID } from 'node:crypto';
 import {
   FieldValue,
@@ -11,6 +12,7 @@ import {
   normalizeTransactionId,
   paymentTransactionKey,
 } from '../../domain/ledgerKeys.ts';
+import { customerKeys } from '../../domain/customerKeys.ts';
 import { resolveInvoiceCustomer } from '../../services/customerMatch.ts';
 import type {
   Customer,
@@ -37,6 +39,7 @@ import {
   writeAudit,
   writeMovement,
 } from './txHelpers.ts';
+import { candidateCustomers, isIndexed, ledgerIndexRef } from './ledgerIndex.ts';
 import type { SaleInput, SaleResult } from './types.ts';
 
 export async function createSale(
@@ -180,31 +183,38 @@ export async function createSale(
       });
     }
 
-    const customersSnap = await tx.get(
-      db.collection('customers').where('ownerId', '==', uid)
-    );
-    const customers = customersSnap.docs
-      .filter((docSnap) => docSnap.data().archived !== true)
-      .map((docSnap) => customerFromSnap(docSnap.id, docSnap.data()));
+    const indexed = isIndexed(await tx.get(ledgerIndexRef(db, uid)));
+    const matchInput = {
+      customerId: input.customerId,
+      name: cleanName,
+      phone: (input.customerPhone || '').trim(),
+      email: (input.customerEmail || '').trim(),
+    };
+    let customers: Customer[] = [];
+    if (indexed) {
+      customers = await candidateCustomers(tx, db, uid, matchInput);
+    }
+    // FR-09 compatibility: an older app, or a rolled-back server, can still save
+    // a customer without lookup keys, which the indexed reads cannot see. When
+    // they find no candidate (a new customer, or one written without keys), read
+    // the whole book as before, so a sale never misses an existing customer. An
+    // explicit customerId needs no fallback.
+    if (!indexed || (customers.length === 0 && !matchInput.customerId)) {
+      // Not backfilled yet: read the whole book, as before the index existed.
+      const customersSnap = await tx.get(
+        db.collection('customers').where('ownerId', '==', uid)
+      );
+      customers = customersSnap.docs
+        .filter((docSnap) => docSnap.data().archived !== true)
+        .map((docSnap) => customerFromSnap(docSnap.id, docSnap.data()));
+    }
 
     let matchedCustomer: Customer | undefined;
     try {
-      matchedCustomer = resolveInvoiceCustomer(customers, {
-        customerId: input.customerId,
-        name: cleanName,
-        phone: (input.customerPhone || '').trim(),
-        email: (input.customerEmail || '').trim(),
-      });
+      matchedCustomer = resolveInvoiceCustomer(customers, matchInput);
     } catch (error) {
       remapCustomerError(error);
     }
-
-    const invoicesSnap = await tx.get(
-      db.collection('invoices').where('ownerId', '==', uid)
-    );
-    const storedSequence = maxInvoiceSequence(
-      invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ''))
-    );
 
     const cleanPhone = (input.customerPhone || '').trim().slice(0, 40);
     const cleanEmail = (input.customerEmail || '').trim().toLowerCase().slice(0, 254);
@@ -254,11 +264,16 @@ export async function createSale(
     const counterValue = counterSnap.exists
       ? safeInt(Number(counterSnap.data()?.value), 0, INVOICE_SEQUENCE_MAX)
       : 0;
+    // The ledger is authoritative if a persisted counter is stale or sparse,
+    // so the invoice history is always read; only this owner's numbers.
+    const invoicesSnap = await tx.get(
+      db.collection('invoices').where('ownerId', '==', uid)
+    );
+    const history = invoicesSnap.docs.map((d) => String(d.data().invoiceNumber || ''));
+    const storedSequence = maxInvoiceSequence(history);
     let sequence = Math.max(counterValue, storedSequence) + 1;
     const numberTaken = (n: number) =>
-      invoicesSnap.docs.some(
-        (d) => d.data().invoiceNumber === `${prefix}-${INVOICE_SEQUENCE_BASE + n}`
-      );
+      history.includes(`${prefix}-${INVOICE_SEQUENCE_BASE + n}`);
     if (numberTaken(sequence)) {
       sequence = Math.max(sequence, storedSequence) + 1;
       if (numberTaken(sequence)) {
@@ -365,6 +380,11 @@ export async function createSale(
         tx.update(db.collection('customers').doc(matchedCustomer.id), {
           phone: resolvedPhone,
           email: resolvedEmail,
+          ...customerKeys({
+            name: matchedCustomer.name,
+            phone: resolvedPhone,
+            email: resolvedEmail,
+          }),
           currentAddress: resolvedAddress,
           addressHistory: nextHistory.slice(-50),
           updatedAt: FieldValue.serverTimestamp(),
@@ -386,6 +406,7 @@ export async function createSale(
         name: cleanName,
         phone: cleanPhone,
         email: cleanEmail,
+        ...customerKeys({ name: cleanName, phone: cleanPhone, email: cleanEmail }),
         currentAddress: cleanAddress,
         addressHistory: history,
         createdAt: FieldValue.serverTimestamp(),
@@ -410,6 +431,7 @@ export async function createSale(
       amountPaid: isPaid ? totals.total : 0,
       paymentMethod,
       cancelled: false,
+      ...actorFields(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
@@ -440,6 +462,7 @@ export async function createSale(
         transactionId: txnId,
         amount: totals.total,
         status: 'completed',
+        ...actorFields(),
         createdAt: FieldValue.serverTimestamp(),
       });
     }

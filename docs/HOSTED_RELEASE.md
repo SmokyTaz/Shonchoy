@@ -9,6 +9,8 @@ STAGING_BASE_URL='https://<protected-preview-host>' npm run smoke:staging
 # Optional: STAGING_VERCEL_SHARE=… (share token) or bypass header pair — never commit
 ```
 
+For the 1 January 2027 launch, start from the [launch runbook](LAUNCH_RUNBOOK.md), which lists the dates, every environment variable and the extra rehearsal checks for this release.
+
 Fahad plain checklist: [GATE5_FAHAD_CHECKLIST.md](GATE5_FAHAD_CHECKLIST.md).
 
 ## A. Prepare an isolated candidate

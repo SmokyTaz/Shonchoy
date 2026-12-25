@@ -15,7 +15,7 @@ Sign in to the test environment approved for the pilot. Complete the business pr
 
 ## 2a. Print or send a receipt
 
-Open the invoice (a quick sale opens it for you). Pick the paper next to **Print** once per device: 58 mm roll, 80 mm roll or A4. **WhatsApp** opens WhatsApp with the receipt typed in; it is sent only when you press send in WhatsApp. Printer setup: [receipts](RECEIPTS.md).
+Open the invoice (a quick sale opens it for you). Pick the paper next to **Print** once per device: 58 mm roll, 80 mm roll or A4. **WhatsApp** opens the customer's chat with the receipt typed in; it is sent only when you press send in WhatsApp. Printer setup: [receipts](RECEIPTS.md).
 
 ## 3. Cancel a mistaken invoice
 
@@ -44,3 +44,7 @@ Hosted Drive restore is not cleared for shop use. Follow the [protected restore 
 ## 6. Hosted rollback (operator)
 
 When a bad hosted deploy must be reversed: keep the previous Vercel artifact, redeploy that exact SHA only with Fahad’s OK, and confirm `/api/health` plus a synthetic Quick Sale. Do not redeploy Firebase rules or indexes as part of an app-only rollback. Staging TTL for `rateLimits.expiresAt` is a console step after the first approved staging ledger deploy — see [STAGING_FIREBASE.md](STAGING_FIREBASE.md).
+
+## 7. Record a subscription payment (operator)
+
+After a shop pays by bKash or Nagad and sends the TrxID, check the money arrived, then record it under Account → Shonchoy subscription → Operator. Only accounts listed in `SHONCHOY_ADMIN_UIDS` see that form. A shop whose trial or paid period has ended is view-only until then. Full steps: [billing](BILLING.md).

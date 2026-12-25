@@ -61,6 +61,8 @@ interface InvoiceDetailModalProps {
   ) => Promise<void>;
   onClose: () => void;
   onRecordPayment: (invoice: Invoice) => void;
+  /** False for cashiers: Google Workspace actions use the owner's own Google account. */
+  allowWorkspace?: boolean;
 }
 
 export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
@@ -69,12 +71,13 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
   customerEmail,
   businessProfile,
   onUpdateProfile,
+  allowWorkspace = true,
   onClose,
   onRecordPayment,
 }) => {
   const t = TRANSLATIONS[locale];
   const theme = getAccentTheme(businessProfile?.brandAccent);
-  const workspaceEnabled = isWorkspaceScreensEnabled(businessProfile);
+  const workspaceEnabled = allowWorkspace && isWorkspaceScreensEnabled(businessProfile);
   const resolvedCustomerEmail = (invoice.customerEmail || customerEmail || '').trim();
   const isUnicodeInvoice = hasNonAsciiInvoiceText(invoice, businessProfile || null);
   const termsDays = businessProfile?.paymentTermsDays ?? 7;
@@ -415,9 +418,16 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
       <div className="print-only-sheet bg-white border border-slate-200 rounded-xl w-full max-w-2xl shadow-xl overflow-hidden my-auto">
         <div className="no-print flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-slate-200">
-          <h2 className="text-lg font-semibold text-slate-900">
-            {invoice.invoiceNumber}
-          </h2>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-slate-900">
+              {invoice.invoiceNumber}
+            </h2>
+            {invoice.soldByRole === 'cashier' && invoice.soldByName && (
+              <p className="text-xs text-slate-600">
+                {locale === 'bn' ? `বিক্রি করেছেন: ${invoice.soldByName} (ক্যাশিয়ার)` : `Sold by ${invoice.soldByName} (cashier)`}
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

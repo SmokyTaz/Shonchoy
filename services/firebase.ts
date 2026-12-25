@@ -11,6 +11,9 @@ import {
   type User,
 } from 'firebase/auth';
 import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore';
+// Namespace import: these are optional extras, and test doubles of the SDK do
+// not provide them.
+import * as firestoreSdk from 'firebase/firestore';
 import {
   firebaseEnvFromInjection,
   resolveFirebaseTarget,
@@ -30,13 +33,41 @@ const HOSTED_FIRESTORE_DATABASE_FALLBACK =
 const firebaseTarget = resolveFirebaseTarget(readClientFirebaseEnv());
 const app = initializeApp(firebaseTarget.clientConfig);
 export const auth = getAuth(app);
-export const db =
-  firebaseTarget.mode === 'hosted'
-    ? getFirestore(
-        app,
-        firebaseTarget.firestoreDatabaseId || HOSTED_FIRESTORE_DATABASE_FALLBACK
-      )
-    : getFirestore(app);
+/**
+ * In the hosted app, Firestore keeps a copy of the shop's data in this
+ * browser (IndexedDB) so the till opens and lists stock without a connection.
+ * The copy is cleared on sign-out (see signOutWorkspace), so the next person
+ * on a shared device does not inherit it.
+ */
+function canPersistLocally(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof indexedDB !== 'undefined' &&
+    typeof firestoreSdk.initializeFirestore === 'function' &&
+    typeof firestoreSdk.persistentLocalCache === 'function' &&
+    typeof firestoreSdk.persistentMultipleTabManager === 'function'
+  );
+}
+
+const persistLocally = firebaseTarget.mode === 'hosted' && canPersistLocally();
+const hostedDatabaseId =
+  (firebaseTarget.mode === 'hosted' && firebaseTarget.firestoreDatabaseId) ||
+  HOSTED_FIRESTORE_DATABASE_FALLBACK;
+
+export const db: Firestore =
+  firebaseTarget.mode !== 'hosted'
+    ? getFirestore(app)
+    : persistLocally
+      ? firestoreSdk.initializeFirestore(
+          app,
+          {
+            localCache: firestoreSdk.persistentLocalCache({
+              tabManager: firestoreSdk.persistentMultipleTabManager(),
+            }),
+          },
+          hostedDatabaseId
+        )
+      : getFirestore(app, hostedDatabaseId);
 connectConfiguredEmulators(auth, db, firebaseTarget);
 logFirebaseTarget(firebaseTarget);
 
@@ -185,6 +216,23 @@ export async function ensureWorkspaceSessionToken(): Promise<string> {
 export async function signOutWorkspace(): Promise<void> {
   clearWorkspaceAccessToken();
   await signOut(auth);
+  if (persistLocally) await clearLocalShopCopy();
+}
+
+/**
+ * Removes this browser's offline copy of the shop's data. Firestore must be
+ * shut down first, so the page reloads afterwards to start clean.
+ */
+async function clearLocalShopCopy(): Promise<void> {
+  try {
+    await firestoreSdk.terminate(db);
+    await firestoreSdk.clearIndexedDbPersistence(db);
+  } catch {
+    // Another tab still holds the copy open; it is cleared when that tab
+    // signs out too. Signing out itself has already succeeded.
+  } finally {
+    window.location.reload();
+  }
 }
 
 export enum OperationType {

@@ -124,7 +124,6 @@ export function buildReceipt(
   locale: Locale
 ): Receipt {
   const l = LABELS[locale];
-  const actor = invoice as Invoice & { soldByRole?: string; soldByName?: string };
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   const shopName = text(profile?.businessName) || 'Shonchoy';
   const shopLines = [
@@ -173,8 +172,8 @@ export function buildReceipt(
       phone: text(invoice.customerPhone) || undefined,
     },
     soldBy:
-      actor.soldByRole === 'cashier' && text(actor.soldByName)
-        ? { label: l.soldBy, value: text(actor.soldByName) }
+      invoice.soldByRole === 'cashier' && text(invoice.soldByName)
+        ? { label: l.soldBy, value: text(invoice.soldByName) }
         : undefined,
     cancelled: invoice.cancelled ? l.cancelled : undefined,
     lines,

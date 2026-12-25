@@ -88,7 +88,7 @@ test('cancel request body: reason, refund method and the dialog request id reach
 test('cancel dialog: opening the Ban button only opens the dialog; nothing is cancelled on that click', () => {
   assert.match(invoicesSource, /onClick=\{\(\) => onCancelInvoice\(inv\)\}/);
   assert.match(invoicesSource, /aria-label=\{`\$\{locale === 'bn' \? 'ইনভয়েস বাতিল করুন' : 'Cancel invoice'\} \$\{inv\.invoiceNumber\}`\}/);
-  assert.match(appSource, /onCancelInvoice=\{setCancellingInvoice\}/);
+  assert.match(appSource, /onCancelInvoice=\{can\.cancelInvoices \? setCancellingInvoice : undefined\}/);
   assert.match(appSource, /\{cancellingInvoice && \(\s*<CancelInvoiceDialog/);
   // The server cancel call is only reachable from the dialog's confirm.
   assert.match(appSource, /onConfirm=\{handleCancelInvoice\}/);

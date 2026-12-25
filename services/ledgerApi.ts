@@ -9,6 +9,22 @@ export type LedgerApiError = Error & {
 
 const TIMEOUT_MS = 10_000;
 
+/** Header that names the shop a cashier works in (see server/staff.ts). */
+export const SHOP_HEADER = 'X-Shonchoy-Shop';
+let activeShopId: string | null = null;
+
+/**
+ * Set once the staff session is known. A cashier's sales and payments then go
+ * to the owner's shop; null (or the owner's own uid) means the caller's shop.
+ */
+export function bindLedgerShop(shopId: string | null): void {
+  activeShopId = shopId;
+}
+
+export function ledgerShopHeaders(): Record<string, string> {
+  return activeShopId ? { [SHOP_HEADER]: activeShopId } : {};
+}
+
 function apiError(
   code: string,
   message: string,
@@ -35,7 +51,8 @@ async function send<T>(
   path: string,
   method: 'GET' | 'POST',
   body: Record<string, unknown> | undefined,
-  idToken: string
+  idToken: string,
+  shopHeaders: Record<string, string> = ledgerShopHeaders()
 ): Promise<T> {
   if (!idToken) {
     throw apiError(
@@ -52,6 +69,7 @@ async function send<T>(
       method,
       headers: {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...shopHeaders,
         Authorization: `Bearer ${idToken}`,
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -160,9 +178,27 @@ async function get<T>(path: string): Promise<T> {
   return ledgerGet<T>(path, await resolveIdToken());
 }
 
+/**
+ * Shop header for a named shop rather than the session's current one. Queued
+ * offline sales carry the shop they were rung up in, so a sale made as a
+ * cashier still goes to that owner's books if the session has changed since.
+ */
+export function shopHeadersFor(shopId: string, uid: string): Record<string, string> {
+  return shopId && shopId !== uid ? { [SHOP_HEADER]: shopId } : {};
+}
+
 export const ledgerApi = {
   createSale: (body: Record<string, unknown>) =>
     post<SaleApiResult>('/api/v1/ledger/sales', body),
+  /** Send a sale to a named shop (used by the offline outbox). */
+  createSaleInShop: async (body: Record<string, unknown>, shopId: string, uid: string) =>
+    send<SaleApiResult>(
+      '/api/v1/ledger/sales',
+      'POST',
+      body,
+      await resolveIdToken(),
+      shopHeadersFor(shopId, uid)
+    ),
   recordPayment: (body: Record<string, unknown>) =>
     post<PaymentApiResult>('/api/v1/ledger/payments', body),
   cancelInvoice: (invoiceId: string, body: Record<string, unknown>) =>

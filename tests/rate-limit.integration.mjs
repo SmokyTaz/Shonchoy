@@ -61,6 +61,12 @@ test('Firestore rate limits survive a simulated restart and honor fail policies'
   const firstStore = createFirestoreRateLimitStore(getFirestore(firstApp));
   const restartedStore = createFirestoreRateLimitStore(getFirestore(restartedApp));
   let now = 1_700_000_000_000;
+  // Warm each Admin client first: the first transaction on a new connection can
+  // take longer than the 1.5 s store timeout on a cold emulator, which would
+  // test connection setup instead of the limit. The warm-up uses its own key.
+  const warm = { uid: 'warm-up', scope: 'warm-up', windowMs: 1000, max: 100, now };
+  await firstStore.consume(warm);
+  await restartedStore.consume(warm);
 
   const first = createRateLimiter({
     windowMs: 10 * 60_000,

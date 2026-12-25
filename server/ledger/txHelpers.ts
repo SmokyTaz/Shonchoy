@@ -1,3 +1,4 @@
+import { actorFields } from './actor.ts';
 import {
   FieldValue,
   type DocumentData,
@@ -245,6 +246,7 @@ export function writeAudit(
     action: input.action,
     ref: input.ref,
     summary: input.summary,
+    ...actorFields(),
     createdAt: FieldValue.serverTimestamp(),
   });
 }

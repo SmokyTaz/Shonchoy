@@ -20,9 +20,11 @@ export const PAYMENT_VIEW_METHODS = {
 
 interface DayEndReportProps {
   locale: Locale;
+  /** False for cashiers: they see the day's totals but do not export them. */
+  canExport?: boolean;
 }
 
-export const DayEndReport: React.FC<DayEndReportProps> = ({ locale }) => {
+export const DayEndReport: React.FC<DayEndReportProps> = ({ locale, canExport = true }) => {
   const t = TRANSLATIONS[locale];
   const todayStr = dhakaDay(new Date());
   const [day, setDay] = useState(todayStr);
@@ -99,6 +101,7 @@ export const DayEndReport: React.FC<DayEndReportProps> = ({ locale }) => {
               {t.today}
             </button>
           )}
+          {canExport && (
           <button
             type="button"
             onClick={handleDownload}
@@ -107,6 +110,7 @@ export const DayEndReport: React.FC<DayEndReportProps> = ({ locale }) => {
           >
             <Download aria-hidden="true" size={14} className="shrink-0" /> {t.downloadCsv}
           </button>
+          )}
         </div>
       </div>
 

@@ -21,9 +21,10 @@ interface CustomersViewProps {
   locale: Locale;
   customers: Customer[];
   invoices: Invoice[];
-  onOpenAdd: () => void;
-  onEditCustomer: (customer: Customer) => void;
-  onDeleteCustomer: (id: string) => void;
+  // Each is absent for cashiers: customer records are the owner's to change.
+  onOpenAdd?: () => void;
+  onEditCustomer?: (customer: Customer) => void;
+  onDeleteCustomer?: (id: string) => void;
   onSelectInvoice: (invoice: Invoice) => void;
 }
 
@@ -127,6 +128,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   {t.clearSearch}
                 </button>
               )}
+              {onOpenAdd && (
               <button
                 type="button"
                 onClick={onOpenAdd}
@@ -134,6 +136,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               >
                 {t.addFirstCustomer}
               </button>
+              )}
             </div>
           </div>
         ) : (
@@ -215,6 +218,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           >
                             <Eye size={15} />
                           </button>
+                          {onEditCustomer && (
                           <button
                             type="button"
                             onClick={() => onEditCustomer(c)}
@@ -223,6 +227,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           >
                             <Edit3 size={14} />
                           </button>
+                          )}
+                          {onDeleteCustomer && (
                           <button
                             type="button"
                             onClick={() => {
@@ -236,6 +242,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           >
                             <Trash2 size={14} />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -276,6 +283,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {onEditCustomer && (
                 <button
                   type="button"
                   onClick={() => onEditCustomer(selectedCustomer)}
@@ -283,6 +291,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 >
                   <Edit3 size={13} /> {t.edit}
                 </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedCustomerId(null)}

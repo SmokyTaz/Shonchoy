@@ -59,6 +59,12 @@ export function invoiceFromRecord(
       ? String(data.creditNoteNumber)
       : undefined,
     createdAt: toIsoString(data.createdAt),
+    ...(typeof data.createdByName === 'string' && data.createdByName
+      ? {
+          soldByName: data.createdByName.slice(0, 80),
+          soldByRole: data.createdByRole === 'cashier' ? ('cashier' as const) : ('owner' as const),
+        }
+      : {}),
   };
 }
 

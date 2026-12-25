@@ -65,6 +65,20 @@ import {
 import { AuthGate } from './components/AuthGate';
 import { PrivacyPolicyPage } from './components/legal/PrivacyPolicyPage';
 import { TermsOfServicePage } from './components/legal/TermsOfServicePage';
+import { ConsentGate } from './components/legal/ConsentGate';
+import { StaffGate } from './components/staff/StaffGate';
+import { StaffPanel } from './components/staff/StaffPanel';
+import { CashierAccount } from './components/staff/CashierAccount';
+import { SyncBadge } from './components/offline/SyncBadge';
+import { BillingBanner } from './components/billing/BillingBanner';
+import { BillingPanel } from './components/billing/BillingPanel';
+import { AdminBillingPanel } from './components/billing/AdminBillingPanel';
+import { createBillingClient, type BillingView } from './services/billingApi';
+import { useSaleOutbox } from './components/offline/useSaleOutbox';
+import { heldQuantities, outboxSaleFrom, shouldQueueOffline } from './services/saleOutbox';
+import { ledgerApi } from './services/ledgerApi';
+import { serverLedgerEnabled } from './services/ledgerMode';
+import { staffPermissions, type StaffClient, type StaffSession } from './services/staffApi';
 import { OverviewView } from './components/OverviewView';
 import { QuickSaleDialog } from './components/QuickSaleDialog';
 import { CancelInvoiceDialog } from './components/CancelInvoiceDialog';
@@ -153,12 +167,36 @@ const App: React.FC = () => {
 
   if (!authReady) return <div aria-busy="true" />;
   if (!user) return <AuthGate locale={locale} onChangeLocale={handleToggleLocale} />;
-  return <OwnerStore key={user.uid} user={user} locale={locale} handleToggleLocale={handleToggleLocale} />;
+  return (
+    <ConsentGate key={user.uid} user={user} locale={locale} onChangeLocale={handleToggleLocale}>
+      <StaffGate user={user} locale={locale}>
+        {(session, staff, refreshSession) => (
+          <OwnerStore
+            user={user}
+            session={session}
+            staff={staff}
+            onSessionChanged={refreshSession}
+            locale={locale}
+            handleToggleLocale={handleToggleLocale}
+          />
+        )}
+      </StaffGate>
+    </ConsentGate>
+  );
 };
 
-function OwnerStore({ user, locale, handleToggleLocale }: {
-  user: User; locale: Locale; handleToggleLocale: (next: Locale) => void;
+function OwnerStore({ user, session, staff, onSessionChanged, locale, handleToggleLocale }: {
+  user: User;
+  session: StaffSession;
+  staff: StaffClient;
+  onSessionChanged: () => void;
+  locale: Locale;
+  handleToggleLocale: (next: Locale) => void;
 }) {
+  // The shop this person works in: their own, or the owner's for a cashier.
+  const shopId = session.ownerId;
+  const isOwner = session.role === 'owner';
+  const can = staffPermissions(session.role);
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -192,6 +230,55 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState('');
   const [bannerNotice, setBannerNotice] = useState('');
+  const saleOutbox = useSaleOutbox(
+    user.uid,
+    (body, sale) => ledgerApi.createSaleInShop(body, sale, user.uid),
+    (count) =>
+      setBannerNotice(
+        locale === 'bn'
+          ? `অফলাইনে করা ${count}টি বিক্রি খাতায় পাঠানো হয়েছে।`
+          : count === 1
+            ? 'The sale made offline is now in your books.'
+            : `${count} sales made offline are now in your books.`
+      )
+  );
+  const billing = useMemo(() => createBillingClient({ getIdToken: () => user.getIdToken() }), [user]);
+  const [billingView, setBillingView] = useState<BillingView | null>(null);
+  const [billingFailed, setBillingFailed] = useState(false);
+  const loadBilling = React.useCallback(async () => {
+    try {
+      setBillingView(await billing.get());
+      setBillingFailed(false);
+    } catch {
+      // Offline or the server is busy: keep what was shown, try again later.
+      setBillingFailed(true);
+    }
+  }, [billing]);
+  useEffect(() => {
+    void loadBilling();
+    const timer = window.setInterval(() => void loadBilling(), 15 * 60_000);
+    const onFocus = () => void loadBilling();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadBilling, shopId]);
+  const openBilling = () => {
+    setActiveView('account');
+    window.setTimeout(() => document.getElementById('billing')?.scrollIntoView({ block: 'start' }), 50);
+  };
+
+  // Stock still on the shelf once this device's unsent sales are counted.
+  const saleItems = useMemo(() => {
+    const held = heldQuantities(saleOutbox.entries, shopId);
+    if (!held.size) return items;
+    return items.map((item) =>
+      held.has(item.id)
+        ? { ...item, quantity: Math.max(0, item.quantity - (held.get(item.id) ?? 0)) }
+        : item
+    );
+  }, [items, saleOutbox.entries, shopId]);
 
   // Modal states
   const [showCreateInvoice, setShowCreateInvoice] = useState(false);
@@ -216,7 +303,8 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     setLoading(true);
     setBannerError('');
 
-    ensureUserProfile(user)
+    // A cashier reads the owner's profile; only an owner creates one.
+    (isOwner ? ensureUserProfile(user) : Promise.resolve())
       .then(() => {
         if (!active) return;
         const pending = new Set([
@@ -235,7 +323,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
             if (!pending.size) setLoading(false);
           };
         }
-        unsubscribeStore = subscribeOwnerStore(user.uid, {
+        unsubscribeStore = subscribeOwnerStore(shopId, {
           onProfile: receive('profile', setProfile),
           onItems: receive('items', setItems),
           onCustomers: receive('customers', setCustomers),
@@ -265,7 +353,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     // locale only changes owner-facing error copy; re-subscribing the store on
     // a language toggle would refetch every collection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user, shopId]);
 
   useEffect(() => {
     setSelectedInvoice((prev) => {
@@ -281,9 +369,29 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     }
   }, [activeView, profile]);
 
-  const workspaceEnabled = isWorkspaceScreensEnabled(profile);
+  const workspaceEnabled = isOwner && isWorkspaceScreensEnabled(profile);
 
   const handleSignOut = async () => {
+    // FR-08: unsent sales never stay on a device silently. Try to send them,
+    // then ask: keep them for this account here, or delete them from the device.
+    if (saleOutbox.entries.length && saleOutbox.online) await saleOutbox.sendNow().catch(() => {});
+    const unsent = saleOutbox.outbox.count();
+    if (unsent) {
+      const keep = window.confirm(
+        locale === 'bn'
+          ? `${unsent}টি বিক্রি এখনো পাঠানো হয়নি। এই ডিভাইসে রেখে সাইন আউট করবেন? এই অ্যাকাউন্টে এখানে আবার সাইন ইন করলে পাঠানো হবে।\n\nঅন্য অপশন দেখতে বাতিল চাপুন।`
+          : `${unsent} sale${unsent === 1 ? ' has' : 's have'} not been sent yet. Sign out and keep ${unsent === 1 ? 'it' : 'them'} on this device? ${unsent === 1 ? 'It' : 'They'} will be sent the next time this account signs in here.\n\nPress Cancel for other choices.`
+      );
+      if (!keep) {
+        const remove = window.confirm(
+          locale === 'bn'
+            ? `এই ডিভাইস থেকে ${unsent}টি না-পাঠানো বিক্রি মুছে সাইন আউট করবেন? এগুলো কখনো খাতায় উঠবে না। শেয়ার করা ফোনে এটি বেছে নিন।\n\nসাইন ইন থাকতে বাতিল চাপুন।`
+            : `Delete the ${unsent} unsent sale${unsent === 1 ? '' : 's'} from this device and sign out? ${unsent === 1 ? 'It' : 'They'} will never be recorded. Choose this on a shared phone.\n\nPress Cancel to stay signed in.`
+        );
+        if (!remove) return;
+        saleOutbox.discardAll();
+      }
+    }
     try {
       await signOutWorkspace();
     } catch (err) {
@@ -325,17 +433,46 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     requestId?: string;
     expectedTotal?: number;
   }): Promise<Invoice> => {
-    return createInvoiceAtomic(
-      user.uid,
-      {
-        items,
-        customers,
-        invoices,
-        payments,
-        invoicePrefix: profile?.invoicePrefix,
-      },
-      payload
-    );
+    // One requestId for every attempt, online or queued, so the server records
+    // this sale once however many times it is sent.
+    const sale = { ...payload, requestId: payload.requestId?.trim() || crypto.randomUUID() };
+    try {
+      return await createInvoiceAtomic(
+        shopId,
+        {
+          items,
+          customers,
+          invoices,
+          payments,
+          invoicePrefix: profile?.invoicePrefix,
+        },
+        sale
+      );
+    } catch (err) {
+      if (errorCode(err) === 'shonchoy/billing-expired') void loadBilling();
+      if (!serverLedgerEnabled() || !shouldQueueOffline(err)) throw err;
+      const entry = saleOutbox.outbox.add(outboxSaleFrom(shopId, sale));
+      setBannerNotice(
+        locale === 'bn'
+          ? 'সংযোগ নেই, তাই বিক্রিটি এই ডিভাইসে রাখা হয়েছে। ইন্টারনেট ফিরলে নিজে থেকে খাতায় যাবে।'
+          : 'No connection, so the sale is saved on this device. It goes into your books by itself when the internet is back.'
+      );
+      return {
+        id: `pending-${entry.id}`,
+        invoiceNumber: '',
+        customerId: sale.customerId,
+        customerName: sale.customerName,
+        items: sale.items,
+        subtotal: entry.summary.total,
+        vatRate: 0,
+        vat: 0,
+        total: entry.summary.total,
+        paid: sale.paid,
+        paymentMethod: sale.paymentMethod,
+        createdAt: entry.savedAt,
+        pendingSync: true,
+      };
+    }
   };
 
   const handleUpdateProfile = async (
@@ -343,7 +480,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
       Omit<UserBusinessProfile, 'uid' | 'email' | 'role' | 'createdAt' | 'updatedAt'>
     >
   ) => {
-    await updateUserBusinessProfile(user.uid, updates);
+    await updateUserBusinessProfile(shopId, updates);
   };
 
   const handleSaveCustomer = async (payload: {
@@ -356,7 +493,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     if (editingCustomer) {
       await updateCustomerRecord(editingCustomer, payload);
     } else {
-      await createCustomerRecord(user.uid, payload);
+      await createCustomerRecord(shopId, payload);
     }
     setEditingCustomer(null);
   };
@@ -406,7 +543,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
         lowStockThreshold: payload.lowStockThreshold,
       }, { openedQuantity: payload.openedQuantity });
     } else {
-      await createInventoryItem(user.uid, items, payload);
+      await createInventoryItem(shopId, items, payload);
     }
     setEditingItem(null);
   };
@@ -439,7 +576,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
     transactionId: string;
     amount: number;
   }) => {
-    await recordPaymentAtomic(user.uid, { invoices, payments }, payload);
+    await recordPaymentAtomic(shopId, { invoices, payments }, payload);
     setSelectedInvoice(null);
   };
 
@@ -524,7 +661,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
         },
       ],
       profile
-    );
+    ).filter((item) => can.viewCollections || !['analytics', 'workspace'].includes(item.id));
 
   const menuLabel = locale === 'bn' ? 'মেনু খুলুন' : 'Open menu';
   const navLabel = locale === 'bn' ? 'প্রধান নেভিগেশন' : 'Main navigation';
@@ -540,6 +677,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
       );
     }
     if (activeView === 'customers') {
+      if (!can.editCustomers) return null;
       return (
         <button
           type="button"
@@ -554,6 +692,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
       );
     }
     if (activeView === 'inventory') {
+      if (!can.editInventory) return null;
       return (
         <button
           type="button"
@@ -637,7 +776,18 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
           </div>
 
 
-          <div className="flex items-center shrink-0">{primaryAction()}</div>
+          <div className="flex items-center gap-2 shrink-0">
+            <SyncBadge
+              locale={locale}
+              online={saleOutbox.online}
+              entries={saleOutbox.entries}
+              busy={saleOutbox.busy}
+              onSendNow={() => void saleOutbox.sendNow()}
+              onRetry={saleOutbox.retry}
+              onDiscard={saleOutbox.discard}
+            />
+            {primaryAction()}
+          </div>
         </header>
 
         <main className="flex-1 p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
@@ -667,6 +817,8 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
             </div>
           )}
 
+          <BillingBanner locale={locale} view={billingView} onOpenBilling={isOwner ? openBilling : undefined} />
+
           {loading ? (
             <div className="space-y-6 animate-pulse">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -690,7 +842,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                   forecast={forecast}
                   onNavigate={setActiveView}
                   onSelectInvoice={setSelectedInvoice}
-                  onQuickRestock={(it) => handleAdjustQuantity(it, 10)}
+                  onQuickRestock={can.editInventory ? (it) => handleAdjustQuantity(it, 10) : undefined}
                   onCreateRestockTask={
                     workspaceEnabled
                       ? (it) => void handleCreateRestockTask(it)
@@ -706,7 +858,8 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                   payments={payments}
                   onOpenCreate={() => setShowCreateInvoice(true)}
                   onSelectInvoice={setSelectedInvoice}
-                  onCancelInvoice={setCancellingInvoice}
+                  onCancelInvoice={can.cancelInvoices ? setCancellingInvoice : undefined}
+                  canExport={can.exportData}
                 />
               )}
 
@@ -715,15 +868,15 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                   locale={locale}
                   customers={customers}
                   invoices={invoices}
-                  onOpenAdd={() => {
+                  onOpenAdd={can.editCustomers ? () => {
                     setEditingCustomer(null);
                     setShowCustomerModal(true);
-                  }}
-                  onEditCustomer={(c) => {
+                  } : undefined}
+                  onEditCustomer={can.editCustomers ? (c) => {
                     setEditingCustomer(c);
                     setShowCustomerModal(true);
-                  }}
-                  onDeleteCustomer={handleDeleteCustomer}
+                  } : undefined}
+                  onDeleteCustomer={can.editCustomers ? handleDeleteCustomer : undefined}
                   onSelectInvoice={setSelectedInvoice}
                 />
               )}
@@ -732,16 +885,16 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                 <InventoryView
                   locale={locale}
                   items={items}
-                  onOpenAdd={() => {
+                  onOpenAdd={can.editInventory ? () => {
                     setEditingItem(null);
                     setShowItemModal(true);
-                  }}
-                  onEditItem={(it) => {
+                  } : undefined}
+                  onEditItem={can.editInventory ? (it) => {
                     setEditingItem(it);
                     setShowItemModal(true);
-                  }}
-                  onAdjustQuantity={handleAdjustQuantity}
-                  onDeleteItem={handleDeleteItem}
+                  } : undefined}
+                  onAdjustQuantity={can.editInventory ? handleAdjustQuantity : undefined}
+                  onDeleteItem={can.editInventory ? handleDeleteItem : undefined}
                   onCreateRestockTask={
                     workspaceEnabled
                       ? (it) => void handleCreateRestockTask(it)
@@ -751,10 +904,10 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
               )}
 
               {activeView === 'payments' && (
-                <PaymentsView locale={locale} payments={payments} />
+                <PaymentsView locale={locale} payments={payments} ownerView={can.viewCollections} />
               )}
 
-              {activeView === 'analytics' && (
+              {activeView === 'analytics' && can.viewCollections && (
                 <Suspense fallback={<p className="p-4 text-sm text-slate-600">Loading…</p>}>
                   <AnalyticsView
                     locale={locale}
@@ -780,16 +933,28 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                     creditNotes={creditNotes}
                     onUpdateProfile={handleUpdateProfile}
                     onImportInventoryRows={(rows) =>
-                      importInventoryItemsBatch(user.uid, items, rows)
+                      importInventoryItemsBatch(shopId, items, rows)
                     }
                     onImportCustomerRows={(rows) =>
-                      importCustomersBatch(user.uid, customers, rows)
+                      importCustomersBatch(shopId, customers, rows)
                     }
                   />
                 </Suspense>
               )}
 
-              {activeView === 'account' && (
+              {activeView === 'account' && !isOwner && (
+                <CashierAccount
+                  locale={locale}
+                  shopName={profile?.businessName || session.businessName || '—'}
+                  onLeave={async () => {
+                    await staff.leave(user.uid);
+                    onSessionChanged();
+                  }}
+                  onSignOut={handleSignOut}
+                />
+              )}
+
+              {activeView === 'account' && isOwner && (
                 <Suspense fallback={<p className="p-4 text-sm text-slate-600">Loading…</p>}>
                   <AccountView
                     locale={locale}
@@ -802,6 +967,18 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
                     onUpdateProfile={handleUpdateProfile}
                     onOpenWorkspace={() => setActiveView('workspace')}
                     onSignOut={handleSignOut}
+                    staffPanel={can.manageStaff ? <StaffPanel locale={locale} staff={staff} /> : undefined}
+                    billingPanel={
+                      billingFailed && !billingView ? undefined : (
+                      <BillingPanel
+                        locale={locale}
+                        view={billingView}
+                        failed={billingFailed}
+                        onRetry={() => void loadBilling()}
+                        adminPanel={billingView?.admin ? <AdminBillingPanel locale={locale} billing={billing} /> : undefined}
+                      />
+                      )
+                    }
                   />
                 </Suspense>
               )}
@@ -811,7 +988,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
       </div>
 
       {/* Modals */}
-      {!loading && profile && !profile.onboardingCompleted && (
+      {isOwner && !loading && profile && !profile.onboardingCompleted && (
         <BusinessOnboardingModal
           locale={locale}
           profile={profile}
@@ -822,7 +999,7 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
       {showQuickSale && (
         <QuickSaleDialog
           locale={locale}
-          items={items}
+          items={saleItems}
           customers={customers}
           // The server owns VAT for sales and stores 0 at launch (see
           // createSale in server/ledger/adminStore.ts); charging profile VAT
@@ -832,20 +1009,20 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
           onClose={() => setShowQuickSale(false)}
           onDetailed={() => { setShowQuickSale(false); setShowCreateInvoice(true); }}
           onSubmit={handleCreateInvoice}
-          onSaved={(invoice) => { setShowQuickSale(false); setSelectedInvoice(invoice); }}
+          onSaved={(invoice) => { setShowQuickSale(false); if (!invoice.pendingSync) setSelectedInvoice(invoice); }}
         />
       )}
 
       {showCreateInvoice && (
         <CreateInvoiceModal
           locale={locale}
-          items={items}
+          items={saleItems}
           customers={customers}
           defaultVatRate={profile?.defaultVatRate}
           taxLabel={profile?.taxLabel}
           onClose={() => setShowCreateInvoice(false)}
           onSubmit={handleCreateInvoice}
-          onCreatedAndOpen={(inv) => setSelectedInvoice(inv)}
+          onCreatedAndOpen={(inv) => { if (!inv.pendingSync) setSelectedInvoice(inv); }}
         />
       )}
 
@@ -867,7 +1044,8 @@ function OwnerStore({ user, locale, handleToggleLocale }: {
           invoice={invoices.find((inv) => inv.id === selectedInvoice.id) ?? selectedInvoice}
           customerEmail={resolvedSelectedCustomerEmail}
           businessProfile={profile}
-          onUpdateProfile={handleUpdateProfile}
+          onUpdateProfile={isOwner ? handleUpdateProfile : undefined}
+          allowWorkspace={isOwner}
           onClose={() => setSelectedInvoice(null)}
           onRecordPayment={(inv) => {
             setSelectedInvoice(null);

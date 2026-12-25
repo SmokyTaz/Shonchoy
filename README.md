@@ -20,6 +20,8 @@ First pilot: **one owner, one shop, one shared stock pool**. The concurrent sale
 | --- | --- |
 | Browse all project documentation | [Documentation index](docs/README.md) |
 | Set up a test shop or run a checkout and close the day | [Operator guide](docs/OPERATOR_GUIDE.md) |
+| Give shop owners and cashiers a Bangla how-to | [Owner guide (Bangla)](docs/OWNER_GUIDE_BN.md) |
+| See the hosted steps that are Fahad's | [Fahad's handover](docs/FAHAD_HANDOVER.md) |
 | Install, develop, or reproduce CI locally | [Development](docs/DEVELOPMENT.md) |
 | Follow the path to sellable-ready for the 1 Jan 2027 launch | [Roadmap](docs/ROADMAP.md) |
 | Raise every audit dimension to ≥ 9/10 before selling | [Scorecard plan](docs/SCORECARD_TO_NINE.md) |
@@ -31,6 +33,7 @@ First pilot: **one owner, one shop, one shared stock pool**. The concurrent sale
 | Read the current exact-SHA execution status | [Execution status — 12 Dec](docs/EXECUTION_STATUS_2026-12-12.md) |
 | Read the historical exact-SHA execution ledger | [Execution ledger — 11 Dec](docs/EXECUTION_LEDGER_2026-12-11.md) |
 | Prepare protected staging, verify release, or roll back | [Hosted release runbook](docs/HOSTED_RELEASE.md) |
+| Take the app live on 1 January 2027 (dates, environment variables, rehearsal, rollback) | [Launch runbook](docs/LAUNCH_RUNBOOK.md) |
 | Open or review a pull request | [Contributing](CONTRIBUTING.md) and [agent handoff](AGENTS.md) |
 
 Current release decisions belong in the readiness checklist. [Session notes](SESSION.md) and the linked historical evidence record older runs, not current status.

@@ -14,6 +14,7 @@ import {
   terminate,
 } from 'firebase/firestore';
 import { createAdminLedger, seedItem, seedOwnerProfile } from './admin-ledger-harness.mjs';
+import { customerKeys } from '../domain/customerKeys.ts';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 assert.match(host ?? '', /^127\.0\.0\.1:\d+$/, 'A disposable loopback emulator is required.');
@@ -223,6 +224,7 @@ test('customer create with archived or archivedAt is denied; normal create succe
     email: '',
     currentAddress: 'Synthetic address',
     addressHistory: [],
+    ...customerKeys({ name, phone: '01700000123', email: '' }),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

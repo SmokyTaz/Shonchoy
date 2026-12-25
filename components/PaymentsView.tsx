@@ -9,11 +9,17 @@ import { formatBDT, TRANSLATIONS } from '../i18n';
 interface PaymentsViewProps {
   locale: Locale;
   payments: Payment[];
+  /**
+   * False for cashiers: they see the day-end totals and payment history, but
+   * not all-time collections or exports, which the server keeps for the owner.
+   */
+  ownerView?: boolean;
 }
 
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
   locale,
   payments,
+  ownerView = true,
 }) => {
   const t = TRANSLATIONS[locale];
   const [search, setSearch] = useState('');
@@ -37,6 +43,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   // net (what the shop still holds). Server-computed so a history longer than
   // the live-listener window cannot under-report; same refund rule as day-end.
   useEffect(() => {
+    if (!ownerView) return;
     let cancelled = false;
     setSummaryStatus('loading');
     ledgerApi
@@ -52,7 +59,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [summaryReload]);
+  }, [summaryReload, ownerView]);
 
   const methods = PAYMENT_VIEW_METHODS[locale];
   const historyTitle = locale === 'bn' ? 'পেমেন্টের ইতিহাস' : 'Payment history';
@@ -89,8 +96,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <DayEndReport locale={locale} />
+      <DayEndReport locale={locale} canExport={ownerView} />
 
+      {ownerView && (
       <section aria-label={totalTitle} className="space-y-2">
         <h2 className="text-sm font-semibold text-slate-800">{totalTitle}</h2>
         {summaryStatus === 'error' && (
@@ -146,6 +154,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           <p role="status" className="text-xs text-slate-500">{t.totalsLoading}</p>
         )}
       </section>
+      )}
 
       <section aria-label={historyTitle} className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-800">{historyTitle}</h2>

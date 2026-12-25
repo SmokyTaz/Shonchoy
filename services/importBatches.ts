@@ -19,6 +19,7 @@ import {
 import { ledgerApi } from './ledgerApi.ts';
 import { serverLedgerEnabled } from './ledgerMode.ts';
 import { normalizeCustomerEmail, safeInt, safeMoney } from './storeProfile.ts';
+import { customerKeys } from '../domain/customerKeys.ts';
 
 function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
@@ -207,6 +208,7 @@ export async function importCustomersBatch(
       name: cleanName,
       phone: cleanPhone,
       email: cleanEmail,
+      ...customerKeys({ name: cleanName, phone: cleanPhone, email: cleanEmail }),
       currentAddress: cleanAddress,
       addressHistory,
       createdAt: serverTimestamp(),
