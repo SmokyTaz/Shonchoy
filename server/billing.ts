@@ -17,6 +17,19 @@ import { shopOf } from './staff.ts';
 
 /** How long one server instance trusts a billing read before reading again. */
 export const BILLING_CACHE_MS = 30_000;
+/**
+ * When a fresh billing read fails, a record this instance read successfully
+ * within this window may still decide a write. Older than this, or never read,
+ * and money writes stop (503) until billing can be read again.
+ */
+export const BILLING_STALE_MAX_MS = 10 * 60_000;
+/** How long a billing read may take before it counts as failed. */
+export const BILLING_READ_TIMEOUT_MS = 3_000;
+
+/** The exact price of a payment: the plan's price times the periods it covers. */
+export function expectedPaymentBdt(plan: PlanId, periods: number): number {
+  return PLANS[plan].priceBdt * periods;
+}
 const HISTORY_LIMIT = 24;
 
 export const PAYMENT_METHODS = ['bkash', 'nagad', 'bank', 'cash', 'card', 'other'] as const;
@@ -84,7 +97,10 @@ export function createMemoryBillingStore(): BillingStore & { records: Map<string
     async recordPayment(ownerId, input, now) {
       const list = events.get(ownerId) ?? [];
       const prior = list.find((e) => e.id === input.requestId);
-      if (prior) return { record: { ...records.get(ownerId)! }, event: prior, replayed: true };
+      if (prior) {
+        assertSameReplay(prior, input);
+        return { record: { ...records.get(ownerId)! }, event: prior, replayed: true };
+      }
       const current = records.get(ownerId) ?? newBillingRecord(now);
       const paidUntil = extendPaidUntil(current, input.months, now);
       const record = { ...current, plan: input.plan, paidUntil };
@@ -108,6 +124,27 @@ export function createMemoryBillingStore(): BillingStore & { records: Map<string
       return [...(events.get(ownerId) ?? [])].reverse().slice(0, limit);
     },
   };
+}
+
+/** A retried payment must be the same payment; a reused request id with other details is refused. */
+function assertSameReplay(prior: BillingEvent, input: PaymentInput): void {
+  if (prior.plan !== input.plan || prior.months !== input.months || prior.amount !== input.amount) {
+    throw new BillingError(
+      'shonchoy/billing-request-reused',
+      'This payment id was already used for a different payment. Start a new payment.',
+      409
+    );
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Billing read did not answer within ${ms} ms`)), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); }
+    );
+  });
 }
 
 function toIso(value: unknown): string {
@@ -175,7 +212,9 @@ export function createFirestoreBillingStore(db: Firestore): BillingStore {
         const [snap, prior] = await Promise.all([tx.get(ref), tx.get(eventRef)]);
         const current = snap.exists ? readRecord(snap.data() as Record<string, unknown>) : newBillingRecord(now);
         if (prior.exists) {
-          return { record: current, event: readEvent(prior.id, prior.data() as Record<string, unknown>), replayed: true };
+          const event = readEvent(prior.id, prior.data() as Record<string, unknown>);
+          assertSameReplay(event, input);
+          return { record: current, event, replayed: true };
         }
         const paidUntil = extendPaidUntil(current, input.months, now);
         const record: BillingRecord = { ...current, plan: input.plan, paidUntil };
@@ -217,19 +256,31 @@ export function createBillingGuard(options: {
   store: BillingStore;
   now?: () => Date;
   cacheMs?: number;
+  staleMaxMs?: number;
+  readTimeoutMs?: number;
 }) {
   const now = options.now ?? (() => new Date());
   const cacheMs = options.cacheMs ?? BILLING_CACHE_MS;
-  const cache = new Map<string, { record: BillingRecord; until: number }>();
+  const staleMaxMs = options.staleMaxMs ?? BILLING_STALE_MAX_MS;
+  const readTimeoutMs = options.readTimeoutMs ?? BILLING_READ_TIMEOUT_MS;
+  // readAt is when the record was last read successfully.
+  const cache = new Map<string, { record: BillingRecord; readAt: number }>();
 
   async function record(ownerId: string): Promise<BillingRecord> {
     const hit = cache.get(ownerId);
     const at = now().getTime();
-    if (hit && hit.until > at) return hit.record;
-    const fresh = await options.store.ensure(ownerId, now());
+    if (hit && hit.readAt + cacheMs > at) return hit.record;
+    const fresh = await withTimeout(options.store.ensure(ownerId, now()), readTimeoutMs);
     if (cache.size > 5_000) cache.clear();
-    cache.set(ownerId, { record: fresh, until: at + cacheMs });
+    cache.set(ownerId, { record: fresh, readAt: at });
     return fresh;
+  }
+
+  /** A record read successfully within the stale window, for when a fresh read fails. */
+  function lastKnown(ownerId: string): BillingRecord | null {
+    const hit = cache.get(ownerId);
+    if (!hit) return null;
+    return now().getTime() - hit.readAt <= staleMaxMs ? hit.record : null;
   }
 
   return {
@@ -244,24 +295,36 @@ export function createBillingGuard(options: {
     /**
      * Ledger writes stop once the trial, or a paid period and its grace days,
      * have ended. Runs after the shop is resolved, so a cashier is checked
-     * against the owner's subscription. If billing cannot be read, the write
-     * goes ahead: a billing outage must never stop a shop from trading.
+     * against the owner's subscription. If billing cannot be read, the last
+     * record this instance read in the past BILLING_STALE_MAX_MS decides;
+     * without one, the write is refused with 503 so nothing is recorded on an
+     * unknown entitlement. Reads, reports and exports never pass this guard.
+     * The offline queue keeps a refused sale and sends it again later.
      */
     requireWritable: (async (req: Request, res: Response, next: NextFunction) => {
       let ownerId = '';
+      let r: BillingRecord | null = null;
       try {
         ownerId = shopOf(req).ownerId;
-        const r = await record(ownerId);
-        const s = billingState(r, now());
-        if (!s.writable) {
-          return res.status(402).json({
-            error: 'The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.',
-            code: 'shonchoy/billing-expired',
-            details: { readOnlyAt: s.readOnlyAt },
+        r = await record(ownerId);
+      } catch (error) {
+        captureServerError(error, { route: 'billing-guard', status: 503, uid: ownerId || undefined });
+        r = ownerId ? lastKnown(ownerId) : null;
+        if (!r) {
+          res.setHeader('Retry-After', '30');
+          return res.status(503).json({
+            error: 'Shonchoy could not check the subscription just now, so nothing was saved. Try again in a moment.',
+            code: 'shonchoy/billing-unavailable',
           });
         }
-      } catch (error) {
-        captureServerError(error, { route: 'billing-guard', status: 200, uid: ownerId || undefined });
+      }
+      const s = billingState(r, now());
+      if (!s.writable) {
+        return res.status(402).json({
+          error: 'The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.',
+          code: 'shonchoy/billing-expired',
+          details: { readOnlyAt: s.readOnlyAt },
+        });
       }
       return next();
     }) as RequestHandler,
@@ -297,7 +360,8 @@ const paymentSchema = z
     plan: z.enum(['monthly', 'yearly']),
     /** How many months (monthly) or years (yearly) this payment covers. */
     periods: z.number().int().min(1).max(12),
-    amount: z.number().nonnegative().max(1_000_000),
+    /** Whole taka; must equal the plan's price times the periods (no partial or zero payments). */
+    amount: z.number().int().positive().max(1_000_000),
     method: z.enum(PAYMENT_METHODS),
     reference: z.string().trim().max(80),
   })
@@ -411,6 +475,14 @@ export function mountBillingRoutes(deps: {
     const admin = (req as AuthRequest).user!;
     try {
       const body = paymentSchema.parse(req.body);
+      const expected = expectedPaymentBdt(body.plan, body.periods);
+      if (body.amount !== expected) {
+        return res.status(400).json({
+          error: `This payment must be exactly ৳${expected.toLocaleString('en-US')} for ${body.periods} ${body.plan === 'yearly' ? 'year' : 'month'}${body.periods === 1 ? '' : 's'}. Record the right amount, or settle a partial or extra payment with the shop first.`,
+          code: 'shonchoy/billing-amount-mismatch',
+          details: { expected },
+        });
+      }
       const owner = await deps.findOwner({ ownerId: body.ownerId });
       if (!owner) {
         return res.status(404).json({ error: 'No Shonchoy account matches.', code: 'shonchoy/shop-not-found' });

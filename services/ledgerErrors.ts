@@ -13,6 +13,10 @@ const MESSAGES: Record<string, { en: Message; bn: Message }> = {
     en: () => 'The Shonchoy subscription has ended, so the books are view-only. You can still see and download them. Paying restores full use.',
     bn: () => 'সঞ্চয় সাবস্ক্রিপশনের মেয়াদ শেষ, তাই হিসাব এখন শুধু দেখা যাবে। সব হিসাব দেখা ও ডাউনলোড করা যাবে। পেমেন্ট করলে আবার সব চালু হবে।',
   },
+  'shonchoy/billing-unavailable': {
+    en: () => 'Shonchoy could not check the subscription just now, so nothing was saved. Try again in a moment.',
+    bn: () => 'সঞ্চয় এই মুহূর্তে সাবস্ক্রিপশন যাচাই করতে পারেনি, তাই কিছু সেভ হয়নি। একটু পরে আবার চেষ্টা করুন।',
+  },
   'shonchoy/payment-exceeds-due': {
     en: (d) => `The payment is more than the ${taka(d?.due)} still due on this invoice.`,
     bn: (d) => `পেমেন্ট এই ইনভয়েসের বকেয়া ${taka(d?.due)} এর চেয়ে বেশি।`,

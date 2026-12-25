@@ -97,6 +97,13 @@ test('a payment extends the shop once, however often it is sent, and shows in hi
     assert.equal(history[1].method, 'bkash');
     assert.equal(history[1].recordedBy, 'op@example.test');
     assert.equal(history[1].paidUntil, expected);
+
+    // A reused payment id with other details is refused and changes nothing.
+    await assert.rejects(
+      store.recordPayment(owner, { ...input, plan: 'yearly', months: 12, amount: 5000 }, next),
+      (error) => error.code === 'shonchoy/billing-request-reused' && error.status === 409
+    );
+    assert.equal((await store.ensure(owner, next)).paidUntil, second.record.paidUntil);
   } finally {
     await deleteApp(app);
   }
