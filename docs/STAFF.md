@@ -29,7 +29,7 @@ Limits: at most 10 cashiers and open invites per shop. An email address can hold
 
 ## Removing a cashier
 
-The owner presses **Remove** next to the cashier. The server marks the staff record inactive and ends the membership. The cashier's next read is refused by the Firestore rules, and their next ledger call is refused by the server (at once on the same server instance, and within 30 seconds on any other). Their past sales stay in the books with their name on them.
+The owner presses **Remove** next to the cashier. The server marks the staff record inactive and ends the membership. The cashier's next read is refused by the Firestore rules, and their next ledger call is refused by the server on every server instance, because the server reads the staff record on each cashier request and keeps no cache (Fahad's review, FR-07). Their past sales stay in the books with their name on them.
 
 ## Offline
 
@@ -63,7 +63,7 @@ Ledger routes take the optional `X-Shonchoy-Shop` header. Errors use `shonchoy/n
 
 ## Tests
 
-- `tests/staff.test.mjs`: the API end to end over HTTP with an in-memory store, the role split on every ledger route, the membership cache, the client and the gate.
+- `tests/staff.test.mjs`: the API end to end over HTTP with an in-memory store, the role split on every ledger route, removal refused at once across two server instances, the client and the gate.
 - `tests/staff.integration.mjs` (emulator): the Firestore store, the staff limit, a cashier sale recording `createdBy*`, and the rules (an invited cashier reads nothing, an active cashier reads the shop and writes nothing, a removed cashier reads nothing).
 
 Not yet covered: a browser test of the invite screen, which needs the Auth emulator in CI.

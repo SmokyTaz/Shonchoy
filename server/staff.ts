@@ -6,8 +6,13 @@ import { captureServerError } from './observability.ts';
 
 /** Most staff (active members plus open invites) one shop can have. */
 export const MAX_STAFF_PER_SHOP = 10;
-/** How long one server instance trusts a membership check before asking again. */
-export const MEMBERSHIP_CACHE_MS = 30_000;
+/**
+ * How long one server instance trusts a membership check before asking again.
+ * Zero: every cashier request reads the staff record, so a removal takes effect
+ * on the next request on every server instance (Fahad's review, FR-07). The
+ * cost is one document read per cashier request; owners on their own shop skip it.
+ */
+export const MEMBERSHIP_CACHE_MS = 0;
 export const SHOP_HEADER = 'x-shonchoy-shop';
 
 export type StaffMember = {
@@ -284,8 +289,8 @@ function displayName(user: NonNullable<AuthRequest['user']>): string {
 /**
  * Decide which shop a ledger call acts on. With no shop header, or the
  * caller's own uid, it is the caller's own shop. Any other shop id needs an
- * active staff record there. Positive checks are cached briefly per instance;
- * a removal on this instance clears its cache at once.
+ * active staff record there, read on every request by default (cacheMs 0), so
+ * a removal anywhere is refused everywhere on the next call.
  */
 export function createShopResolver(options: {
   store: StaffStore;
@@ -318,8 +323,10 @@ export function createShopResolver(options: {
           cache.delete(cacheKey);
           return res.status(403).json({ error: 'You are not staff at this shop.', code: 'shonchoy/not-staff' });
         }
-        cache.set(cacheKey, now() + cacheMs);
-        if (cache.size > 5_000) cache.clear();
+        if (cacheMs > 0) {
+          cache.set(cacheKey, now() + cacheMs);
+          if (cache.size > 5_000) cache.clear();
+        }
       } catch (error) {
         captureServerError(error, { route: 'staff:resolve', status: 503, uid: user.uid });
         return res.status(503).json({ error: 'Could not check staff access. Please try again.', code: 'shonchoy/unavailable' });

@@ -343,3 +343,30 @@ test('the staff gate prefers the server, falls back to this device, and offers a
   assert.deepEqual(staffGateAfterCheck({ error: new Error('offline') }, cashier), { kind: 'ready', session: cashier });
   assert.deepEqual(staffGateAfterCheck({ error: new Error('offline') }, null), { kind: 'unavailable' });
 });
+
+
+test('FR-07: removing a cashier on one server is refused on every other server at the next call', async () => {
+  const store = createMemoryStaffStore();
+  // Two server instances sharing one database, each with its own resolver.
+  const first = await listen(appWith(store));
+  const second = await listen(appWith(store));
+  const callFirst = caller(first.base);
+  const callSecond = caller(second.base);
+  const shop = { 'x-shonchoy-shop': 'karim' };
+  const report = '/api/v1/ledger/reports/day-end?day=2026-12-12';
+  try {
+    assert.equal((await callFirst('POST', '/api/v1/staff/invites', 'karim', { email: 'rina@example.test' })).status, 200);
+    assert.equal((await callSecond('POST', '/api/v1/staff/accept', 'rina', { ownerId: 'karim' })).status, 200);
+    assert.equal((await callSecond('GET', report, 'rina', undefined, shop)).status, 200, 'the cashier works on server two');
+    assert.equal((await callFirst('POST', '/api/v1/staff/members/rina/remove', 'karim', {})).status, 200);
+    const refused = await callSecond('GET', report, 'rina', undefined, shop);
+    assert.equal(refused.status, 403, 'server two refuses at once, with no cache window');
+    assert.equal(refused.body.code, 'shonchoy/not-staff');
+    assert.equal((await callSecond('POST', '/api/v1/ledger/sales', 'rina', {
+      requestId: 'sale-after-removal', customerName: 'Walk-in', items: [{ itemId: 'rice', quantity: 1 }], paid: false,
+    }, shop)).status, 403);
+  } finally {
+    await first.close();
+    await second.close();
+  }
+});
