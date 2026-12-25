@@ -303,7 +303,7 @@ export function createBillingGuard(options: {
      */
     requireWritable: (async (req: Request, res: Response, next: NextFunction) => {
       let ownerId = '';
-      let r: BillingRecord | null = null;
+      let r: BillingRecord | null;
       try {
         ownerId = shopOf(req).ownerId;
         r = await record(ownerId);

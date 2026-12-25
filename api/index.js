@@ -1491,13 +1491,18 @@ async function backfillCustomer(db, snap) {
 }
 async function backfillSku(db, uid, snap) {
   const sku = String(snap.data()?.sku || "").trim();
-  if (!sku) return;
+  if (!sku) return null;
+  const ref = skuKeyRef(db, uid, sku);
   try {
-    await skuKeyRef(db, uid, sku).create({ itemId: snap.id });
+    await ref.create({ itemId: snap.id });
+    return null;
   } catch (error) {
     if (error.code !== 6) throw error;
+    const holder = String((await ref.get()).data()?.itemId || "");
+    return holder && holder !== snap.id ? sku.toUpperCase() : null;
   }
 }
+var DUPLICATE_LIST_LIMIT = 50;
 var indexedOwners = /* @__PURE__ */ new Set();
 async function ensureLedgerIndex(db, uid) {
   if (indexedOwners.has(uid)) return;
@@ -1509,11 +1514,22 @@ async function ensureLedgerIndex(db, uid) {
   for await (const page of ownerPages(db, "customers", uid)) {
     await Promise.all(page.map((snap) => backfillCustomer(db, snap)));
   }
+  const duplicates = /* @__PURE__ */ new Set();
   for await (const page of ownerPages(db, "items", uid)) {
-    await Promise.all(page.map((snap) => backfillSku(db, uid, snap)));
+    for (const sku of await Promise.all(page.map((snap) => backfillSku(db, uid, snap)))) {
+      if (sku) duplicates.add(sku);
+    }
+  }
+  if (duplicates.size) {
+    console.warn(JSON.stringify({ type: "ledger-index-duplicate-skus", uid, count: duplicates.size }));
   }
   await markerRef.set(
-    { version: LEDGER_INDEX_VERSION, updatedAt: FieldValue2.serverTimestamp() },
+    {
+      version: LEDGER_INDEX_VERSION,
+      updatedAt: FieldValue2.serverTimestamp(),
+      duplicateSkuCount: duplicates.size,
+      duplicateSkus: [...duplicates].sort().slice(0, DUPLICATE_LIST_LIMIT)
+    },
     { merge: true }
   );
   indexedOwners.add(uid);
@@ -1663,10 +1679,11 @@ async function createSale(db, uid, input) {
       phone: (input.customerPhone || "").trim(),
       email: (input.customerEmail || "").trim()
     };
-    let customers;
+    let customers = [];
     if (indexed) {
       customers = await candidateCustomers(tx, db, uid, matchInput);
-    } else {
+    }
+    if (!indexed || customers.length === 0 && !matchInput.customerId) {
       const customersSnap = await tx.get(
         db.collection("customers").where("ownerId", "==", uid)
       );
@@ -2372,6 +2389,7 @@ function createAdminLedgerStore(db) {
       await prepareIndex(db, uid);
       const cleanName = input.name.trim().slice(0, 160);
       const cleanSku = input.sku.trim().slice(0, 64).toUpperCase();
+      const rawSku = input.sku.trim().slice(0, 64);
       const cleanCategory = ((input.category || "General").trim() || "General").slice(0, 80);
       const quantity = safeInt(input.quantity, 0, 1e7);
       const price = fromPoisha(toPoisha(input.price));
@@ -2409,6 +2427,14 @@ function createAdminLedgerStore(db) {
         let taken;
         if (indexed) {
           taken = (await tx.get(skuRef)).exists;
+          if (!taken) {
+            const owned = db.collection("items").where("ownerId", "==", uid);
+            for (const value of /* @__PURE__ */ new Set([rawSku, cleanSku])) {
+              if (!value) continue;
+              const hit = await tx.get(owned.where("sku", "==", value).limit(1));
+              if (!hit.empty) taken = true;
+            }
+          }
         } else {
           const existing = await tx.get(db.collection("items").where("ownerId", "==", uid));
           taken = existing.docs.some(
@@ -2978,6 +3004,43 @@ function createFirestoreConsentStore(db) {
     }
   };
 }
+var CONSENT_CACHE_MS = 10 * 6e4;
+function createConsentGuard(options) {
+  const version = options.version ?? LEGAL_VERSION;
+  const now = options.now ?? Date.now;
+  const cacheMs = options.cacheMs ?? CONSENT_CACHE_MS;
+  const accepted = /* @__PURE__ */ new Map();
+  const remember = (uid) => {
+    if (accepted.size > 1e4) accepted.clear();
+    accepted.set(uid, now() + cacheMs);
+  };
+  return {
+    remember,
+    requireConsent: (async (req, res, next) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ error: "Unauthorized: Missing authentication token.", code: "shonchoy/unauthorized" });
+      }
+      if ((accepted.get(uid) ?? 0) > now()) return next();
+      let record;
+      try {
+        record = await options.store.get(uid, version);
+      } catch (error) {
+        captureServerError(error, { route: "consent-guard", status: 503, uid });
+        return res.status(503).json({ error: "Could not reach the account service. Please try again.", code: "shonchoy/unavailable" });
+      }
+      if (!record) {
+        return res.status(403).json({
+          error: "Please read and accept the current Terms and Privacy Policy before making changes.",
+          code: "shonchoy/consent-required",
+          version
+        });
+      }
+      remember(uid);
+      return next();
+    })
+  };
+}
 function requireVerifiedOwner(req, res, next) {
   if (!req.user?.uid) {
     return res.status(401).json({ error: "Unauthorized: Missing authentication token.", code: "shonchoy/unauthorized" });
@@ -3023,6 +3086,7 @@ function mountLegalRoutes(deps) {
     }
     try {
       const record = await store.accept(req.user.uid, version, body.locale, now());
+      deps.guard?.remember(req.user.uid);
       return res.json({ version, accepted: true, acceptedAt: record.acceptedAt });
     } catch (error) {
       return failed(res, error, req);
@@ -3112,7 +3176,7 @@ function shopPaymentReference(ownerId) {
 import { FieldValue as FieldValue8 } from "firebase-admin/firestore";
 import { z as z2 } from "zod";
 var MAX_STAFF_PER_SHOP = 10;
-var MEMBERSHIP_CACHE_MS = 3e4;
+var MEMBERSHIP_CACHE_MS = 0;
 var SHOP_HEADER = "x-shonchoy-shop";
 var StaffError = class extends Error {
   constructor(code, message, status) {
@@ -3269,8 +3333,10 @@ function createShopResolver(options) {
           cache.delete(cacheKey);
           return res.status(403).json({ error: "You are not staff at this shop.", code: "shonchoy/not-staff" });
         }
-        cache.set(cacheKey, now() + cacheMs);
-        if (cache.size > 5e3) cache.clear();
+        if (cacheMs > 0) {
+          cache.set(cacheKey, now() + cacheMs);
+          if (cache.size > 5e3) cache.clear();
+        }
       } catch (error) {
         captureServerError(error, { route: "staff:resolve", status: 503, uid: user.uid });
         return res.status(503).json({ error: "Could not check staff access. Please try again.", code: "shonchoy/unavailable" });
@@ -3433,6 +3499,11 @@ function mountStaffRoutes(deps) {
 
 // server/billing.ts
 var BILLING_CACHE_MS = 3e4;
+var BILLING_STALE_MAX_MS = 10 * 6e4;
+var BILLING_READ_TIMEOUT_MS = 3e3;
+function expectedPaymentBdt(plan, periods) {
+  return PLANS[plan].priceBdt * periods;
+}
 var HISTORY_LIMIT = 24;
 var PAYMENT_METHODS2 = ["bkash", "nagad", "bank", "cash", "card", "other"];
 var BillingError = class extends Error {
@@ -3442,6 +3513,30 @@ var BillingError = class extends Error {
     this.status = status;
   }
 };
+function assertSameReplay(prior, input) {
+  if (prior.plan !== input.plan || prior.months !== input.months || prior.amount !== input.amount) {
+    throw new BillingError(
+      "shonchoy/billing-request-reused",
+      "This payment id was already used for a different payment. Start a new payment.",
+      409
+    );
+  }
+}
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Billing read did not answer within ${ms} ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
 function toIso2(value) {
   if (value && typeof value.toDate === "function") {
     return value.toDate().toISOString();
@@ -3499,7 +3594,9 @@ function createFirestoreBillingStore(db) {
         const [snap, prior] = await Promise.all([tx.get(ref), tx.get(eventRef)]);
         const current = snap.exists ? readRecord(snap.data()) : newBillingRecord(now);
         if (prior.exists) {
-          return { record: current, event: readEvent(prior.id, prior.data()), replayed: true };
+          const event2 = readEvent(prior.id, prior.data());
+          assertSameReplay(event2, input);
+          return { record: current, event: event2, replayed: true };
         }
         const paidUntil = extendPaidUntil(current, input.months, now);
         const record = { ...current, plan: input.plan, paidUntil };
@@ -3535,15 +3632,22 @@ function createFirestoreBillingStore(db) {
 function createBillingGuard(options) {
   const now = options.now ?? (() => /* @__PURE__ */ new Date());
   const cacheMs = options.cacheMs ?? BILLING_CACHE_MS;
+  const staleMaxMs = options.staleMaxMs ?? BILLING_STALE_MAX_MS;
+  const readTimeoutMs = options.readTimeoutMs ?? BILLING_READ_TIMEOUT_MS;
   const cache = /* @__PURE__ */ new Map();
   async function record(ownerId) {
     const hit = cache.get(ownerId);
     const at = now().getTime();
-    if (hit && hit.until > at) return hit.record;
-    const fresh = await options.store.ensure(ownerId, now());
+    if (hit && hit.readAt + cacheMs > at) return hit.record;
+    const fresh = await withTimeout(options.store.ensure(ownerId, now()), readTimeoutMs);
     if (cache.size > 5e3) cache.clear();
-    cache.set(ownerId, { record: fresh, until: at + cacheMs });
+    cache.set(ownerId, { record: fresh, readAt: at });
     return fresh;
+  }
+  function lastKnown(ownerId) {
+    const hit = cache.get(ownerId);
+    if (!hit) return null;
+    return now().getTime() - hit.readAt <= staleMaxMs ? hit.record : null;
   }
   return {
     record,
@@ -3557,24 +3661,36 @@ function createBillingGuard(options) {
     /**
      * Ledger writes stop once the trial, or a paid period and its grace days,
      * have ended. Runs after the shop is resolved, so a cashier is checked
-     * against the owner's subscription. If billing cannot be read, the write
-     * goes ahead: a billing outage must never stop a shop from trading.
+     * against the owner's subscription. If billing cannot be read, the last
+     * record this instance read in the past BILLING_STALE_MAX_MS decides;
+     * without one, the write is refused with 503 so nothing is recorded on an
+     * unknown entitlement. Reads, reports and exports never pass this guard.
+     * The offline queue keeps a refused sale and sends it again later.
      */
     requireWritable: (async (req, res, next) => {
       let ownerId = "";
+      let r;
       try {
         ownerId = shopOf(req).ownerId;
-        const r = await record(ownerId);
-        const s = billingState(r, now());
-        if (!s.writable) {
-          return res.status(402).json({
-            error: "The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.",
-            code: "shonchoy/billing-expired",
-            details: { readOnlyAt: s.readOnlyAt }
+        r = await record(ownerId);
+      } catch (error) {
+        captureServerError(error, { route: "billing-guard", status: 503, uid: ownerId || void 0 });
+        r = ownerId ? lastKnown(ownerId) : null;
+        if (!r) {
+          res.setHeader("Retry-After", "30");
+          return res.status(503).json({
+            error: "Shonchoy could not check the subscription just now, so nothing was saved. Try again in a moment.",
+            code: "shonchoy/billing-unavailable"
           });
         }
-      } catch (error) {
-        captureServerError(error, { route: "billing-guard", status: 200, uid: ownerId || void 0 });
+      }
+      const s = billingState(r, now());
+      if (!s.writable) {
+        return res.status(402).json({
+          error: "The Shonchoy subscription has ended, so the books are read-only. You can still see and download them. Paying restores full use.",
+          code: "shonchoy/billing-expired",
+          details: { readOnlyAt: s.readOnlyAt }
+        });
       }
       return next();
     })
@@ -3593,7 +3709,8 @@ var paymentSchema = z3.object({
   plan: z3.enum(["monthly", "yearly"]),
   /** How many months (monthly) or years (yearly) this payment covers. */
   periods: z3.number().int().min(1).max(12),
-  amount: z3.number().nonnegative().max(1e6),
+  /** Whole taka; must equal the plan's price times the periods (no partial or zero payments). */
+  amount: z3.number().int().positive().max(1e6),
   method: z3.enum(PAYMENT_METHODS2),
   reference: z3.string().trim().max(80)
 }).strict();
@@ -3680,6 +3797,14 @@ function mountBillingRoutes(deps) {
     const admin = req.user;
     try {
       const body = paymentSchema.parse(req.body);
+      const expected = expectedPaymentBdt(body.plan, body.periods);
+      if (body.amount !== expected) {
+        return res.status(400).json({
+          error: `This payment must be exactly \u09F3${expected.toLocaleString("en-US")} for ${body.periods} ${body.plan === "yearly" ? "year" : "month"}${body.periods === 1 ? "" : "s"}. Record the right amount, or settle a partial or extra payment with the shop first.`,
+          code: "shonchoy/billing-amount-mismatch",
+          details: { expected }
+        });
+      }
       const owner = await deps.findOwner({ ownerId: body.ownerId });
       if (!owner) {
         return res.status(404).json({ error: "No Shonchoy account matches.", code: "shonchoy/shop-not-found" });
@@ -3884,7 +4009,7 @@ function mountLedgerRoutes(deps) {
     requireRole(...roles),
     limiter
   ];
-  const writeGate = deps.writeGate ? [deps.writeGate] : [];
+  const writeGate = deps.writeGate ? [deps.writeGate].flat() : [];
   const writing = (limiter, roles = OWNER) => [
     ...gate(limiter, roles),
     ...writeGate
@@ -4191,10 +4316,13 @@ async function createApp(options = {}) {
     express.json({ limit: "16kb", type: ["application/csp-report", "application/reports+json", "application/json"] }),
     cspReportIntake()
   );
+  const consentStore = options.consentStore ?? createFirestoreConsentStore(boot.database);
+  const consentGuard = createConsentGuard({ store: consentStore });
   app2.post(
     "/api/v1/restore",
     requireAuth,
     perOwner(10 * 6e4, 5, "restore", "fail-closed"),
+    consentGuard.requireConsent,
     express.json({ limit: "4mb" }),
     async (req, res) => {
       if (!req.user?.email_verified) {
@@ -4219,7 +4347,8 @@ async function createApp(options = {}) {
     app: app2,
     requireAuth,
     limiter: perOwner(6e4, 30, "legal", "fail-open"),
-    store: options.consentStore ?? createFirestoreConsentStore(boot.database)
+    store: consentStore,
+    guard: consentGuard
   });
   const staffStore = options.staffStore ?? createFirestoreStaffStore(boot.database);
   const shopResolver = createShopResolver({ store: staffStore });
@@ -4261,7 +4390,7 @@ async function createApp(options = {}) {
     app: app2,
     requireAuth,
     resolveShop: shopResolver.middleware,
-    writeGate: billingGuard.requireWritable,
+    writeGate: [consentGuard.requireConsent, billingGuard.requireWritable],
     store: createAdminLedgerStore(boot.database),
     log: createLedgerLogger(),
     limiters: {
